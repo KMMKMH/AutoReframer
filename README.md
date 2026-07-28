@@ -10,6 +10,12 @@ AutoReframer is an intelligent video reframing tool that automatically crops and
 
 This is useful for automatically refocusing video interviews, presentations, or multi-speaker content.
 
+## Architecture
+
+![AutoReframer Architecture](assets/AutoReframer_Architecture.png)
+
+*AutoReframer provides two entry paths, the desktop app and the CLI, both using the shared `TalkNet_ASD` processing core.*
+
 ## Setup
 
 ### 1. Create a Virtual Environment
@@ -87,7 +93,7 @@ ffmpeg/
   ffprobe.exe
 ```
 
-Make sure both `models/buffalo_l` and `ffmpeg` exist before packaging the app.
+Make sure both `models/buffalo_l` and `ffmpeg` exist before packaging or running the app, or before using the CLI.
 
 ## Dependencies Explained
 
