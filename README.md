@@ -53,6 +53,42 @@ You need to have the following installed:
 
   Required because some dependencies compile C/C++ extensions.
 
+## Required Local Binaries and Models
+
+Some large runtime files are intentionally not committed to this repository.
+
+### InsightFace Model
+
+This project uses InsightFace's `buffalo_l` model for face detection. The model files are not included in the repository because they are too large for GitHub.
+
+Before running or packaging the app, download `buffalo_l` from the InsightFace release:
+
+https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip
+
+Extract it and place it in the project root so the repo contains:
+
+```text
+models/
+  buffalo_l/
+    det_10g.onnx
+    1k3d68.onnx
+    2d106det.onnx
+    genderage.onnx
+    w600k_r50.onnx
+```
+
+### FFmpeg
+
+The app also expects an `ffmpeg` folder in the project root. It should contain both FFmpeg and FFprobe executables, matching the project layout:
+
+```text
+ffmpeg/
+  ffmpeg.exe
+  ffprobe.exe
+```
+
+Make sure both `models/buffalo_l` and `ffmpeg` exist before packaging the app.
+
 ## Dependencies Explained
 
 Here's what each major package in `requirements.txt` does:
