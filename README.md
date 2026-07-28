@@ -14,7 +14,7 @@ This is useful for automatically refocusing video interviews, presentations, or 
 
 ![AutoReframer Architecture](assets/AutoReframer_Architecture.png)
 
-*AutoReframer provides two entry paths, the desktop app and the CLI, both using the shared `TalkNet_ASD` processing core.*
+*AutoReframer uses a refined `TalkNet_ASD` pipeline as its processing core, then adds app orchestration, face-tracking/reframing logic, and Premiere XML export around it.*
 
 ## Setup
 
