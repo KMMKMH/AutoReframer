@@ -1,4 +1,4 @@
-import csv, sys, os, glob, subprocess, pickle, math, io, time, tqdm, torch, cv2, numpy, python_speech_features, copy, gc, ctypes
+import csv, sys, os, glob, subprocess, pickle, math, io, time, tqdm, torch, cv2, numpy, python_speech_features, copy, gc, ctypes, threading
 import signal as process_signal
 from contextlib import contextmanager
 
@@ -368,22 +368,145 @@ def wait_for_memory_headroom(args, stage, writers=None):
 
         time.sleep(1.0)
 
-def scene_detect(args, threshold=17.0, min_scene_len=5):
+def fit_scenes_to_frames(args, scene, numFrames):
+    """For segment runs: make the scene list cover exactly the extracted frames (0 .. numFrames)."""
+    if not getattr(args, 'durationSec', 0) or not scene or numFrames <= 0:
+        return scene
+    base = scene[0][0] - scene[0][0].get_frames()
+    fitted = []
+    for s, e in scene:
+        start, end = s.get_frames(), min(e.get_frames(), numFrames)
+        if start < numFrames and end > start:
+            fitted.append([start, end])
+    if not fitted:
+        fitted = [[0, numFrames]]
+    fitted[0][0] = 0
+    fitted[-1][1] = numFrames
+    return [(base + start, base + end) for start, end in fitted]
+
+
+def source_fps(args):
+    """Real frame rate of the source video (the rate the extracted frames follow). 25 if unknown."""
+    cached = getattr(args, '_sourceFps', None)
+    if cached is not None:
+        return cached
+    fps = 25.0
+    try:
+        cap = cv2.VideoCapture(args.videoPath)
+        value = float(cap.get(cv2.CAP_PROP_FPS))
+        cap.release()
+        if 1.0 < value < 1000.0:
+            fps = value
+    except Exception:
+        pass
+    # Treat anything within a hundredth of 25 as exactly 25, which keeps the original arithmetic.
+    if abs(fps - 25.0) < 0.01:
+        fps = 25.0
+    else:
+        print(f"Source video is {fps:.3f} fps: speaker audio is aligned using this rate.", flush=True)
+    args._sourceFps = fps
+    return fps
+
+
+class BackgroundSceneDetect:
+    """Runs scene_detect on a worker thread; result() waits for it, cancel() stops it."""
+    def __init__(self, args, threshold):
+        self._control = {}
+        self._outcome = {}
+        self._args = args
+        self._threshold = threshold
+        self._thread = threading.Thread(target=self._run, name="scene-detect", daemon=True)
+        _background_jobs.append(self)
+        self._thread.start()
+
+    def _run(self):
+        try:
+            self._outcome["scene"] = scene_detect(self._args, threshold=self._threshold, control=self._control)
+        except BaseException as exc:
+            self._outcome["error"] = exc
+
+    def result(self):
+        # Wait in short steps so Ctrl+C / cancel is still handled while waiting.
+        while self._thread.is_alive():
+            self._thread.join(0.2)
+        if self in _background_jobs:
+            _background_jobs.remove(self)
+        if "error" in self._outcome:
+            raise self._outcome["error"]
+        return self._outcome["scene"]
+
+    def cancel(self):
+        self._control["cancelled"] = True
+        if self._thread is threading.current_thread():
+            return
+        # detect_scenes() resets its stop flag when it starts, so keep asking until the thread ends.
+        deadline = time.time() + 30
+        while self._thread.is_alive() and time.time() < deadline:
+            manager = self._control.get("manager")
+            if manager is not None:
+                manager.stop()
+            self._thread.join(0.2)
+
+
+_background_jobs = []
+_crop_cancel = threading.Event()
+_active_crop_pools = []
+
+def cancel_background_jobs():
+    """Stop scene detection and face-crop workers that are still running (failed or cancelled run)."""
+    for job in list(_background_jobs):
+        try:
+            job.cancel()
+        except Exception:
+            pass
+        if job in _background_jobs:
+            _background_jobs.remove(job)
+    if _active_crop_pools:
+        _crop_cancel.set()
+        for pool in list(_active_crop_pools):
+            try:
+                pool.shutdown(wait=True, cancel_futures=True)
+            except Exception:
+                pass
+
+
+def scene_detect(args, threshold=17.0, min_scene_len=5, control=None):
     videoManager = VideoManager([args.videoFilePath])
     statsManager = StatsManager()
     sceneManager = SceneManager(statsManager)
+    if control is not None:
+        control["manager"] = sceneManager
     sceneManager.add_detector(ContentDetector(threshold=threshold, min_scene_len=min_scene_len))
 
     baseTimecode = videoManager.get_base_timecode()
     videoManager.set_downscale_factor()
 
+    # When only a segment is processed, detect scenes in that segment only. Frames are extracted
+    # for the segment alone, so scene frame numbers must count from the segment start.
+    segmentOffset = None
+    if getattr(args, 'durationSec', 0):
+        segmentStart = baseTimecode + float(args.startSec)
+        segmentEnd = baseTimecode + float(args.startSec + args.durationSec)
+        videoManager.set_duration(start_time=segmentStart, end_time=segmentEnd)
+        segmentOffset = segmentStart.get_frames()
+
     videoManager.start()
     sceneManager.detect_scenes(frame_source=videoManager)
+    if control is not None and control.get("cancelled"):
+        videoManager.release()
+        raise RuntimeError("Scene detection cancelled.")
 
     sceneList = sceneManager.get_scene_list(baseTimecode)
 
     if not sceneList:
-        sceneList = [(baseTimecode, videoManager.get_duration())]
+        if segmentOffset is None:
+            sceneList = [(baseTimecode, videoManager.get_duration())]
+        else:
+            sceneList = [(segmentStart, segmentEnd)]
+
+    if segmentOffset is not None:
+        sceneList = [(baseTimecode + max(0, s.get_frames() - segmentOffset), baseTimecode + max(0, e.get_frames() - segmentOffset))
+                     for s, e in sceneList]
 
     savePath = os.path.join(args.pyworkPath, 'scene.pckl')
     with open(savePath, 'wb') as fil:
@@ -435,6 +558,36 @@ def not_real_face(conf, kps, writers=None):
     if writer: writer.writerow([f"confidence: {conf}", "is_valid = True", "valid_face"])
     return False
 
+class _OrderedFrameReader:
+    """Reads a known sequence of frame indices ahead of time on worker threads."""
+    def __init__(self, flist, indices, workers=4, lookahead=12):
+        from concurrent.futures import ThreadPoolExecutor
+        self.flist = flist
+        self.indices = indices
+        self.lookahead = lookahead
+        self.pool = ThreadPoolExecutor(max_workers=workers)
+        self.pending = {}
+        self.next_pos = 0
+        self._fill()
+
+    def _fill(self):
+        while self.next_pos < len(self.indices) and len(self.pending) < self.lookahead:
+            idx = self.indices[self.next_pos]
+            self.next_pos += 1
+            if idx not in self.pending and 0 <= idx < len(self.flist):
+                self.pending[idx] = self.pool.submit(cv2.imread, self.flist[idx])
+
+    def read(self, idx):
+        future = self.pending.pop(idx, None)
+        image = future.result() if future is not None else cv2.imread(self.flist[idx])
+        self._fill()
+        return image
+
+    def close(self):
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.pending.clear()
+
+
 def inference_video(args, scene, writers=None):
 
     writer = None
@@ -458,117 +611,136 @@ def inference_video(args, scene, writers=None):
         writer.writerow((f"Face detection backend: {'GPU' if gpu_face_detection else 'CPU'}", ""))
 
     model_root_path = get_resource_path(".")
-    detector = FaceAnalysis(name="buffalo_l", root=model_root_path, providers=providers)
+    # Only the box, 5 keypoints, confidence and embedding are used downstream, so skip the
+    # landmark and gender/age models that would otherwise run on every detected face.
+    detector = FaceAnalysis(name="buffalo_l", root=model_root_path, providers=providers, allowed_modules=['detection', 'recognition'])
     detector.prepare(ctx_id=0 if gpu_face_detection else -1, det_size=(640, 640))
 
     flist = glob.glob(os.path.join(args.pyframesPath, '*.jpg'))
     flist.sort()
     dets = []
 
-
-    for i, shot in enumerate(scene):
-        start = shot[0].frame_num
-        end = shot[1].frame_num
-        scene_counter = 0
-
-        if end < start:
+    # Decode the frames that will be detected on a few background threads, in order,
+    # so the detector is not waiting on JPG decoding.
+    wanted = []
+    for shot in scene:
+        s0, e0 = shot[0].frame_num, shot[1].frame_num
+        if e0 < s0:
             continue
+        counter = 0
+        for f in range(s0, e0):
+            if not (counter % 5 != 0 and f != e0 - 1):
+                wanted.append(f)
+            counter += 1
+    frame_reader = _OrderedFrameReader(flist, wanted, workers=max(1, min(4, int(getattr(args, "numWorkers", 1)))))
 
-        for fidx in range(start, end):
-            fname = flist[fidx]
 
-            if (scene_counter % 5 != 0 and fidx != end - 1):
+    try:
+        for i, shot in enumerate(scene):
+            start = shot[0].frame_num
+            end = shot[1].frame_num
+            scene_counter = 0
 
-                dets.append([])
-                if writer: writer.writerow((f"----Skipping for faster computation: {fidx}", ""))
-                scene_counter += 1
+            if end < start:
                 continue
 
-            image = cv2.imread(fname)
-            imageNumpy = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-            scale = args.faceDetDownscale
-            expected_w = int(1920 * scale)
-            expected_h = int(1080 * scale)
+            for fidx in range(start, end):
+                fname = flist[fidx]
 
-            h0, w0 = imageNumpy.shape[:2]
-            wS = min(w0, expected_w)
-            hS = min(h0, expected_h)
-            img_small = cv2.resize(imageNumpy, (wS, hS), interpolation=cv2.INTER_LINEAR)
-            sx = w0 / float(wS)
-            sy = h0 / float(hS)
+                if (scene_counter % 5 != 0 and fidx != end - 1):
 
-            faces = detector.get(img_small)
-            data = []
-            candidates = []
+                    dets.append([])
+                    if writer: writer.writerow((f"----Skipping for faster computation: {fidx}", ""))
+                    scene_counter += 1
+                    continue
 
-            for face in faces:
-                conf = float(face.det_score)
-                x1, y1, x2, y2 = face.bbox.astype(int)
-                kps_small  = np.asarray(face.kps,  dtype=np.float32)
+                image = frame_reader.read(fidx)
+                imageNumpy = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+                scale = args.faceDetDownscale
+                expected_w = int(1920 * scale)
+                expected_h = int(1080 * scale)
 
-                x1f = x1 * sx
-                y1f = y1 * sy
-                x2f = x2 * sx
-                y2f = y2 * sy
-                if x1f < 0 or x2f > (w0 - 1):
+                h0, w0 = imageNumpy.shape[:2]
+                wS = min(w0, expected_w)
+                hS = min(h0, expected_h)
+                img_small = cv2.resize(imageNumpy, (wS, hS), interpolation=cv2.INTER_LINEAR)
+                sx = w0 / float(wS)
+                sy = h0 / float(hS)
+
+                faces = detector.get(img_small)
+                data = []
+                candidates = []
+
+                for face in faces:
+                    conf = float(face.det_score)
+                    x1, y1, x2, y2 = face.bbox.astype(int)
+                    kps_small  = np.asarray(face.kps,  dtype=np.float32)
+
+                    x1f = x1 * sx
+                    y1f = y1 * sy
+                    x2f = x2 * sx
+                    y2f = y2 * sy
+                    if x1f < 0 or x2f > (w0 - 1):
+                        if writer:
+                            writer.writerow((f"Frame: {fidx}", f"Confidence: {conf}", "REJECTED_OUTSIDE_FRAME_X"))
+                        continue
+
+                    x1c = np.clip(x1f, 0, w0 - 1)
+                    y1c = np.clip(y1f, 0, h0 - 1)
+                    x2c = np.clip(x2f, 0, w0 - 1)
+                    y2c = np.clip(y2f, 0, h0 - 1)
+                    bbox = np.array([x1c, y1c, x2c, y2c], dtype=np.float32)
+
+                    kps_small = np.asarray(face.kps, dtype=np.float32)
+                    kps_full = kps_small.copy()
+                    kps_full[:, 0] *= sx
+                    kps_full[:, 1] *= sy
+                    kps_full[:, 0] = np.clip(kps_full[:, 0], 0, w0 - 1)
+                    kps_full[:, 1] = np.clip(kps_full[:, 1], 0, h0 - 1)
+
+                    if (not_real_face(conf, kps_full, writers=writers)):
+                        if writer: writer.writerow((f"Frame: {fidx}", f"Confidence: {conf}", f"REJECTED"))
+                        continue
+
+                    face_size = max(float(x2c - x1c), float(y2c - y1c))
+                    embedding = getattr(face, 'normed_embedding', None)
+                    if embedding is not None:
+                        embedding = np.asarray(embedding, dtype=np.float32)
+
+                    candidates.append({
+                        'frame': fidx,
+                        'bbox': (bbox).tolist(),
+                        'conf': conf,
+                        'scene': i,
+                        'kps': kps_full,
+                        'embedding': embedding,
+                        'size': face_size,
+                    })
+
+                avg_face_size = float(np.mean([candidate['size'] for candidate in candidates])) if candidates else 0.0
+                min_face_size = avg_face_size * min_avg_face_size_ratio
+                if writer and candidates:
+                    writer.writerow((f"Frame: {fidx}", f"Average face size: {avg_face_size:.2f}", f"Min accepted size: {min_face_size:.2f}"))
+
+                for candidate in candidates:
+                    if candidate['size'] < min_face_size:
+                        if writer:
+                            writer.writerow((f"Frame: {fidx}", f"Confidence: {candidate['conf']}", f"Size: {candidate['size']:.2f}", "REJECTED_BELOW_AVERAGE"))
+                        continue
+
                     if writer:
-                        writer.writerow((f"Frame: {fidx}", f"Confidence: {conf}", "REJECTED_OUTSIDE_FRAME_X"))
-                    continue
-
-                x1c = np.clip(x1f, 0, w0 - 1)
-                y1c = np.clip(y1f, 0, h0 - 1)
-                x2c = np.clip(x2f, 0, w0 - 1)
-                y2c = np.clip(y2f, 0, h0 - 1)
-                bbox = np.array([x1c, y1c, x2c, y2c], dtype=np.float32)
-
-                kps_small = np.asarray(face.kps, dtype=np.float32)
-                kps_full = kps_small.copy()
-                kps_full[:, 0] *= sx
-                kps_full[:, 1] *= sy
-                kps_full[:, 0] = np.clip(kps_full[:, 0], 0, w0 - 1)
-                kps_full[:, 1] = np.clip(kps_full[:, 1], 0, h0 - 1)
-
-                if (not_real_face(conf, kps_full, writers=writers)):
-                    if writer: writer.writerow((f"Frame: {fidx}", f"Confidence: {conf}", f"REJECTED"))
-                    continue
-
-                face_size = max(float(x2c - x1c), float(y2c - y1c))
-                embedding = getattr(face, 'normed_embedding', None)
-                if embedding is not None:
-                    embedding = np.asarray(embedding, dtype=np.float32)
-
-                candidates.append({
-                    'frame': fidx,
-                    'bbox': (bbox).tolist(),
-                    'conf': conf,
-                    'scene': i,
-                    'kps': kps_full,
-                    'embedding': embedding,
-                    'size': face_size,
-                })
-
-            avg_face_size = float(np.mean([candidate['size'] for candidate in candidates])) if candidates else 0.0
-            min_face_size = avg_face_size * min_avg_face_size_ratio
-            if writer and candidates:
-                writer.writerow((f"Frame: {fidx}", f"Average face size: {avg_face_size:.2f}", f"Min accepted size: {min_face_size:.2f}"))
-
-            for candidate in candidates:
-                if candidate['size'] < min_face_size:
-                    if writer:
-                        writer.writerow((f"Frame: {fidx}", f"Confidence: {candidate['conf']}", f"Size: {candidate['size']:.2f}", "REJECTED_BELOW_AVERAGE"))
-                    continue
-
-                if writer:
-                    writer.writerow((f"Frame: {fidx}", f"Confidence: {candidate['conf']}", f"Size: {candidate['size']:.2f}", "ACCEPTED"))
-                candidate.pop('size')
-                data.append(candidate)
+                        writer.writerow((f"Frame: {fidx}", f"Confidence: {candidate['conf']}", f"Size: {candidate['size']:.2f}", "ACCEPTED"))
+                    candidate.pop('size')
+                    data.append(candidate)
             
-            if writer: writer.writerow((f"----Added detection to all detections for frame: {fidx}", ""))
-            dets.append(data)
-            scene_counter += 1
+                if writer: writer.writerow((f"----Added detection to all detections for frame: {fidx}", ""))
+                dets.append(data)
+                scene_counter += 1
                 
-            sys.stderr.write('"%s"-%05d; %d dets\r' % (args.videoFilePath, fidx, len(dets[-1])))
-        
+                sys.stderr.write('"%s"-%05d; %d dets\r' % (args.videoFilePath, fidx, len(dets[-1])))
+    finally:
+        frame_reader.close()
+
     savePath = os.path.join(args.pyworkPath,'faces.pckl')
     with open(savePath, 'wb') as fil:
         pickle.dump(dets, fil)
@@ -694,27 +866,37 @@ def track_shot(args, sceneFaces):
     return tracks
 _frame_cache = {}
 _frame_cache_max = 150
+# Re-entrant: the Ctrl+C handler runs cleanup on the main thread, which may already hold this lock.
+_frame_cache_lock = threading.RLock()
 
 def _read_frame_cached(flist, frame_idx):
     """Read frame with simple LRU-like caching to avoid redundant disk reads across tracks."""
     global _frame_cache
-    if frame_idx in _frame_cache:
-        return _frame_cache[frame_idx]
+    with _frame_cache_lock:
+        cached = _frame_cache.get(frame_idx)
+    if cached is not None:
+        return cached
+    # Decode outside the lock so several tracks can read frames at once.
     image = cv2.imread(flist[frame_idx])
     if image is not None:
-        if len(_frame_cache) >= _frame_cache_max:
-            oldest = next(iter(_frame_cache))
-            del _frame_cache[oldest]
-        _frame_cache[frame_idx] = image
+        with _frame_cache_lock:
+            if frame_idx not in _frame_cache:
+                while len(_frame_cache) >= _frame_cache_max:
+                    del _frame_cache[next(iter(_frame_cache))]
+                _frame_cache[frame_idx] = image
     return image
 
 def clear_frame_cache():
     """Call after all crop_video calls are done to free memory."""
     global _frame_cache
-    _frame_cache.clear()
+    with _frame_cache_lock:
+        _frame_cache.clear()
+    with _track_audio_lock:
+        _track_audio_cache.update(path=None, rate=None, data=None, failed=False)
 
 
 def release_run_resources(writers=None, release_memory=True):
+    cancel_background_jobs()
     if writers:
         for entry in writers.values():
             try:
@@ -744,8 +926,88 @@ def cleanup_run_resources(args, writers=None, release_memory=True):
             except Exception:
                 pass
 
+def _padded_crop(image, pad, y0, y1, x0, x1, fill=110):
+    """Same pixels as numpy.pad(image, pad, constant=fill)[y0:y1, x0:x1], without copying the whole frame."""
+    h, w = image.shape[:2]
+    ys, ye, _ = slice(y0, y1).indices(h + 2 * pad)
+    xs, xe, _ = slice(x0, x1).indices(w + 2 * pad)
+    out_h, out_w = max(ye - ys, 0), max(xe - xs, 0)
+    out = numpy.full((out_h, out_w, image.shape[2]), fill, dtype=image.dtype)
+    if out_h == 0 or out_w == 0:
+        return out
+    # Overlap of the requested window with the real image, in image coordinates.
+    iy0, iy1 = max(ys - pad, 0), min(ye - pad, h)
+    ix0, ix1 = max(xs - pad, 0), min(xe - pad, w)
+    if iy1 > iy0 and ix1 > ix0:
+        oy, ox = iy0 - (ys - pad), ix0 - (xs - pad)
+        out[oy:oy + (iy1 - iy0), ox:ox + (ix1 - ix0)] = image[iy0:iy1, ix0:ix1]
+    return out
+
+
+_track_audio_cache = {"path": None, "rate": None, "data": None, "failed": False}
+# Re-entrant for the same reason as _frame_cache_lock.
+_track_audio_lock = threading.RLock()
+
+def _load_track_audio(path):
+    """
+    Read the extracted mono wav once per run so track audio can be sliced in-process.
+    Returns (None, None) if it cannot be read; that is remembered so it is not retried per track.
+    """
+    with _track_audio_lock:
+        if _track_audio_cache["path"] != path:
+            import warnings
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    rate, data = wavfile.read(path)
+                _track_audio_cache.update(path=path, rate=rate, data=data, failed=False)
+            except Exception as exc:
+                _track_audio_cache.update(path=path, rate=None, data=None, failed=True)
+                print(f"[WARN] Could not load {path} for in-process audio slicing ({exc}); using ffmpeg per track.", flush=True)
+        return _track_audio_cache["rate"], _track_audio_cache["data"]
+
+
+def _write_track_audio(args, audioStart, audioEnd, audioTmp):
+    """
+    Writes the same samples ffmpeg's -ss/-to slice produces. Returns False when the fast path
+    does not apply (unexpected wav format or a range past the end), so the caller uses ffmpeg.
+    """
+    try:
+        rate, data = _load_track_audio(args.audioFilePath)
+        if data is None or rate != 16000 or data.ndim != 1 or data.dtype != numpy.int16:
+            return False
+        start = int(round(float(f"{audioStart:.3f}") * rate))
+        end = int(round(float(f"{audioEnd:.3f}") * rate))
+        if start < 0 or end > data.shape[0] or end <= start:
+            return False
+        wavfile.write(audioTmp, rate, data[start:end])
+        return True
+    except Exception:
+        return False
+
+
 def crop_video(args, flist, track, ffmpeg, cropFile):
     vOut = cv2.VideoWriter(cropFile + 't.avi', cv2.VideoWriter_fourcc(*'XVID'), 25, (224,224))
+    try:
+        return _crop_video_body(args, flist, track, ffmpeg, cropFile, vOut)
+    except BaseException:
+        vOut.release()  # do not leave the crop file open if this track fails or is cancelled
+        raise
+
+
+def _replace_with_retry(src, dst, attempts=20, delay=0.1):
+    # On Windows a virus scanner or indexer can briefly hold a file that was just closed.
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay)
+
+
+def _crop_video_body(args, flist, track, ffmpeg, cropFile, vOut):
     dets = {'x':[], 'y':[], 's':[]}
     for det in track['bbox']:
         dets['s'].append(max((det[3]-det[1]), (det[2]-det[0]))/2) 
@@ -756,22 +1018,30 @@ def crop_video(args, flist, track, ffmpeg, cropFile):
     dets['y'] = signal.medfilt(dets['y'], kernel_size=13)
     cs = args.faceCropScale
     for fidx, frame in enumerate(track['frame']):
+        if _crop_cancel.is_set():
+            vOut.release()
+            raise RuntimeError("Face cropping cancelled.")
         bs  = dets['s'][fidx]
         bsi = int(bs * (1 + 2 * cs))
         image = _read_frame_cached(flist, frame)
         if image is None:
             continue
-        padded = numpy.pad(image, ((bsi,bsi), (bsi,bsi), (0, 0)), 'constant', constant_values=(110, 110))
         my = dets['y'][fidx] + bsi
         mx = dets['x'][fidx] + bsi
-        face = padded[int(my-bs):int(my+bs*(1+2*cs)),int(mx-bs*(1+cs)):int(mx+bs*(1+cs))]
+        face = _padded_crop(image, bsi, int(my-bs), int(my+bs*(1+2*cs)), int(mx-bs*(1+cs)), int(mx+bs*(1+cs)))
         if face.size == 0:
             continue
         vOut.write(cv2.resize(face, (224, 224)))
 
     audioTmp    = cropFile + '.wav'
-    audioStart  = (track['frame'][0]) / 25
-    audioEnd    = (track['frame'][-1]+1) / 25
+    # Frame numbers follow the source frame rate, so the audio range must use it too.
+    trackFps    = source_fps(args)
+    if trackFps == 25.0:
+        audioStart  = (track['frame'][0]) / 25
+        audioEnd    = (track['frame'][-1]+1) / 25
+    else:
+        audioStart  = (track['frame'][0]) / trackFps
+        audioEnd    = (track['frame'][-1]+1) / trackFps
     vOut.release()
     command = [
         ffmpeg,
@@ -788,21 +1058,60 @@ def crop_video(args, flist, track, ffmpeg, cropFile):
         audioTmp,
         "-loglevel", "error",
     ]
-    run_ffmpeg_command(command, f"cropping audio for {os.path.basename(cropFile)}")
-    command = [
-        ffmpeg,
-        "-y",
-        "-i", f"{cropFile}t.avi",
-        "-i", audioTmp,
-        "-threads", str(args.numWorkers),
-        "-c:v", "copy",
-        "-c:a", "copy",
-        f"{cropFile}.avi",
-        "-loglevel", "error",
-    ]
-    run_ffmpeg_command(command, f"muxing cropped track {os.path.basename(cropFile)}")
-    os.remove(cropFile + 't.avi')
+    if not _write_track_audio(args, audioStart, audioEnd, audioTmp):
+        run_ffmpeg_command(command, f"cropping audio for {os.path.basename(cropFile)}")
+    # The scoring stage reads the .wav and the video frames separately, so the audio never
+    # needs muxing into the crop video: keep the video stream as it was written.
+    _replace_with_retry(cropFile + 't.avi', cropFile + '.avi')
     return {'track':track, 'proc_track':dets}
+
+def crop_videos(args, flist, tracks, ffmpeg, show_progress=False):
+    """
+    Crops every face track, several at a time. Each track writes only its own files, so the
+    results are the same as cropping them one by one; the returned list keeps track order.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    crop_files = [os.path.join(args.pycropPath, '%05d' % ii) for ii in range(len(tracks))]
+    workers = max(1, min(int(getattr(args, "numWorkers", 1) or 1), 8, max(len(tracks), 1)))
+
+    from concurrent.futures import TimeoutError as FutureTimeout
+    if tracks:
+        _load_track_audio(args.audioFilePath)  # load once, before the workers start
+
+    def job(ii):
+        return crop_video(args, flist, tracks[ii], ffmpeg, crop_files[ii])
+
+    _crop_cancel.clear()
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="face-crop")
+    _active_crop_pools.append(pool)
+    progress = tqdm.tqdm(total=len(tracks), desc="Video face cropping") if show_progress else None
+    results = []
+    try:
+        futures = [pool.submit(job, ii) for ii in range(len(tracks))]
+        for future in futures:
+            while True:
+                try:
+                    # Short waits keep Ctrl+C / cancel responsive while workers run.
+                    results.append(future.result(timeout=0.2))
+                    break
+                except FutureTimeout:
+                    continue
+            if progress is not None:
+                progress.update(1)
+    except BaseException:
+        # Stop the other workers and wait for them, so no crop file is still open
+        # when the caller cleans up the run folders.
+        _crop_cancel.set()
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    finally:
+        if progress is not None:
+            progress.close()
+        if pool in _active_crop_pools:
+            _active_crop_pools.remove(pool)
+    pool.shutdown(wait=True)
+    return results
+
 
 def extract_MFCC(file, outPath):
     sr, audio = wavfile.read(file)
@@ -816,6 +1125,7 @@ def evaluate_network(files, args):
     sys.stderr.write("Model \"%s\" loaded from previous state! \r\n"%args.talknetModelPath)
     s.eval()
     allScores = []
+    srcFps = source_fps(args)
     durationSet = {1,1,1,2,2,2,3,3,4,5,6}
     for file in tqdm.tqdm(files, total = len(files), desc="TalkNet inference"):
         fileName = os.path.splitext(file.split('\\')[-1])[0]
@@ -834,6 +1144,14 @@ def evaluate_network(files, args):
                 break
         video.release()
         videoFeature = numpy.array(videoFeature)
+        # TalkNet expects 25 video frames per second. For other source rates, pick the frame
+        # nearest to each 1/25 s step; the scores are mapped back to source frames below.
+        nativeFrames = videoFeature.shape[0]
+        resampled = srcFps != 25.0 and nativeFrames > 0
+        if resampled:
+            n25 = max(1, int(round(nativeFrames * 25.0 / srcFps)))
+            pick = numpy.minimum(numpy.round(numpy.arange(n25) * srcFps / 25.0).astype(int), nativeFrames - 1)
+            videoFeature = videoFeature[pick]
         length = min((audioFeature.shape[0] - audioFeature.shape[0] % 4) / 100, videoFeature.shape[0] / 25)
         audioFeature = audioFeature[:int(round(length * 100)),:]
         videoFeature = videoFeature[:int(round(length * 25)),:,:]
@@ -853,6 +1171,9 @@ def evaluate_network(files, args):
                     scores.extend(score)
             allScore.append(scores)
         allScore = numpy.round((numpy.mean(numpy.array(allScore), axis = 0)), 1).astype(float)
+        if resampled and len(allScore) > 0:
+            back = numpy.minimum(numpy.round(numpy.arange(nativeFrames) * 25.0 / srcFps).astype(int), len(allScore) - 1)
+            allScore = allScore[back]
         allScores.append(allScore)	
     return allScores
 
@@ -893,7 +1214,34 @@ def visualization(tracks, scores, ffmpeg, args):
     ]
     run_ffmpeg_command(command, "muxing visualization output")
 
+def _frame_file_ok(path):
+    try:
+        return os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+class _FrameUnreadable(Exception):
+    pass
+
+class _LazyFrame:
+    """Decodes a frame from disk on first use, then reuses it."""
+    def __init__(self, path):
+        self.path = path
+        self._image = None
+        self._loaded = False
+
+    def get(self):
+        if not self._loaded:
+            self._image = cv2.imread(self.path)
+            self._loaded = True
+        if self._image is None:
+            raise _FrameUnreadable(self.path)
+        return self._image
+
 def is_focused(focus, full_frame, face, prev_state=None, vOut_debug=None, return_debug=False, speaker=False):
+    if isinstance(full_frame, _LazyFrame):
+        full_frame = full_frame.get()
     if return_debug:
         score, crop, mask = focus.score(full_frame, face["bbox"], face["kps"], return_debug=return_debug)
         if crop is not None:
@@ -920,15 +1268,16 @@ def compute_decisions(scene_frames, n_frames, flist, faces_per_frame, frame_w, f
             if fidx >= n_frames or fidx >= len(flist):
                 continue
 
-            full_frame = flist[fidx]
-            full_frame = cv2.imread(full_frame)
-            if full_frame is None:
+            # This path never looks at the pixels, so check the frame file is present and
+            # non-empty instead of decoding every full-size JPG. (A JPG that exists but
+            # cannot be decoded is no longer skipped here.)
+            if not _frame_file_ok(flist[fidx]):
                 continue
 
             target_track = None
             frame_faces = faces_per_frame[fidx]
             decision = ""
-            
+
             if frame_faces:
                 face = max(frame_faces, key=lambda f: f["score"])
                 if writer: writer.writerow(("Speaker", face))
@@ -1008,129 +1357,134 @@ def compute_decisions_CPBD(args, scene_frames, n_frames, flist, faces_per_frame,
             if fidx >= n_frames or fidx >= len(flist):
                 continue
 
-            full_frame = flist[fidx]
-            full_frame = cv2.imread(full_frame)
-            if full_frame is None:
+            # Decode the frame only when a focus score is actually needed.
+            if not _frame_file_ok(flist[fidx]):
                 continue
+            full_frame = _LazyFrame(flist[fidx])
+            try:
 
-            target_track = None
-            frame_faces = faces_per_frame[fidx]
-            decision = ""
+                target_track = None
+                frame_faces = faces_per_frame[fidx]
+                decision = ""
             
-            if frame_faces:
-                face = max(frame_faces, key=lambda f: f["score"])
-                if writer: writer.writerow(("Speaker", face))
-                state = None
-                speaking = None
-                if face["score"] > 0:
-                    speaking = face["track"]
-                    track = face["track"]
-                    tid = focus_state.get("tid", None)
-                    state = focus_state.get("state", None)
-                    speaker = focus_state.get("active", None)
-                    if state is None or tid != track or not speaker:
-                        state, _ = is_focused(focus, full_frame, face, vOut_debug=vOut_debug, return_debug=False, speaker=True)
-                        focus_state = {"tid": track, "state": state, "speaker": True}
-                if state:
-                    speaking = face["track"]
-                    decision = "Speaker"
-                    target_track = face["track"]
-                else:
-                    skip = True
-                    if last_speaker is not None:
-                        visible = [f for f in frame_faces if f['track'] == last_speaker["track"]]
-                        if visible:
-                            if state is None:
-                                tid = focus_state.get("tid", None)
-                                state = focus_state.get("state", None)
-                                track = visible[0]["track"]
-                                if tid != track:
-                                    state = None
-                                state, _ = is_focused(focus, full_frame, visible[0], vOut_debug=vOut_debug, prev_state=state, return_debug=False)
-                                focus_state = {"tid": track, "state": state, "speaker": False}
-                                if (state):
-                                    skip = False
-                            else:
-                                skip = False
-
-                    if (not skip):
-                        target_track = last_speaker["track"]
-                        decision = last_speaker["dec"]
+                if frame_faces:
+                    face = max(frame_faces, key=lambda f: f["score"])
+                    if writer: writer.writerow(("Speaker", face))
+                    state = None
+                    speaking = None
+                    if face["score"] > 0:
+                        speaking = face["track"]
+                        track = face["track"]
+                        tid = focus_state.get("tid", None)
+                        state = focus_state.get("state", None)
+                        speaker = focus_state.get("speaker", None)
+                        if state is None or tid != track or not speaker:
+                            state, _ = is_focused(focus, full_frame, face, vOut_debug=vOut_debug, return_debug=False, speaker=True)
+                            focus_state = {"tid": track, "state": state, "speaker": True}
+                    if state:
+                        speaking = face["track"]
+                        decision = "Speaker"
+                        target_track = face["track"]
                     else:
-                        decision = "Biggest face"
-                        pure = False
-                        states = []
-
-                        for face in sorted(frame_faces, key=lambda f: f["s"], reverse=True):
-                            track = face["track"]
-                            state, face_score = is_focused(focus, full_frame, face, vOut_debug=vOut_debug, return_debug=False)
-                            focus_state = {"tid": track, "state": state, "speaker": False}
-
-                            if state:
-                                target_track = face["track"]
-                                decision = "Biggest Accepted face"
-                                pure = True
-                                break
-
-                            states.append({"tid": track, "score": face_score})
-
-                        if not pure:
-                            if speaking is not None:
-                                target_track = speaking
-                                decision = "Speaker"
-                            elif last_speaker is not None and [f for f in frame_faces if f['track'] == last_speaker["track"]]:
-                                target_track = last_speaker["track"]
-                                decision = last_speaker["dec"]
-                            else :
-                                target_track = None
-                                max_score = max(
-                                    (s for s in states if s.get("score") is not None),
-                                    key=lambda s: s["score"],
-                                    default=None
-                                )
-                                if max_score is not None:
-                                    target_track = max_score["tid"]
+                        skip = True
+                        if last_speaker is not None:
+                            visible = [f for f in frame_faces if f['track'] == last_speaker["track"]]
+                            if visible:
+                                if state is None:
+                                    tid = focus_state.get("tid", None)
+                                    state = focus_state.get("state", None)
+                                    track = visible[0]["track"]
+                                    if tid != track:
+                                        state = None
+                                    state, _ = is_focused(focus, full_frame, visible[0], vOut_debug=vOut_debug, prev_state=state, return_debug=False)
+                                    focus_state = {"tid": track, "state": state, "speaker": False}
+                                    if (state):
+                                        skip = False
                                 else:
-                                    target_track = max(frame_faces, key=lambda f: f["s"])["track"]
-                                decision = "Fallback: Biggest face"
-            else:
-                target_track = last_speaker["track"] if last_speaker else None
-                decision = "Freezing"
+                                    skip = False
 
-            target_center_x = frame_w // 2
-            target_center_y = frame_h // 2
-            target_box_s = 0
+                        if (not skip):
+                            target_track = last_speaker["track"]
+                            decision = last_speaker["dec"]
+                        else:
+                            decision = "Biggest face"
+                            pure = False
+                            states = []
 
-            if target_track is not None:
-                visible = [f for f in frame_faces if f['track']==target_track]
-                if visible:
-                    target_center_x = int(visible[0]['x'])
-                    target_center_y = int(visible[0]['y'])
-                    target_box_s = int(visible[0]['s'])
+                            for face in sorted(frame_faces, key=lambda f: f["s"], reverse=True):
+                                track = face["track"]
+                                state, face_score = is_focused(focus, full_frame, face, vOut_debug=vOut_debug, return_debug=False)
+                                focus_state = {"tid": track, "state": state, "speaker": False}
+
+                                if state:
+                                    target_track = face["track"]
+                                    decision = "Biggest Accepted face"
+                                    pure = True
+                                    break
+
+                                states.append({"tid": track, "score": face_score})
+
+                            if not pure:
+                                if speaking is not None:
+                                    target_track = speaking
+                                    decision = "Speaker"
+                                elif last_speaker is not None and [f for f in frame_faces if f['track'] == last_speaker["track"]]:
+                                    target_track = last_speaker["track"]
+                                    decision = last_speaker["dec"]
+                                else :
+                                    target_track = None
+                                    max_score = max(
+                                        (s for s in states if s.get("score") is not None),
+                                        key=lambda s: s["score"],
+                                        default=None
+                                    )
+                                    if max_score is not None:
+                                        target_track = max_score["tid"]
+                                    else:
+                                        target_track = max(frame_faces, key=lambda f: f["s"])["track"]
+                                    decision = "Fallback: Biggest face"
+                else:
+                    target_track = last_speaker["track"] if last_speaker else None
+                    decision = "Freezing"
+
+                target_center_x = frame_w // 2
+                target_center_y = frame_h // 2
+                target_box_s = 0
+
+                if target_track is not None:
+                    visible = [f for f in frame_faces if f['track']==target_track]
+                    if visible:
+                        target_center_x = int(visible[0]['x'])
+                        target_center_y = int(visible[0]['y'])
+                        target_box_s = int(visible[0]['s'])
+
+                    elif precomputed_decisions:
+                        target_center_x = precomputed_decisions[-1]["x_offset"]
+                        target_center_y = precomputed_decisions[-1]["y_offset"]
+                        target_box_s = precomputed_decisions[-1]["size"]
 
                 elif precomputed_decisions:
                     target_center_x = precomputed_decisions[-1]["x_offset"]
                     target_center_y = precomputed_decisions[-1]["y_offset"]
                     target_box_s = precomputed_decisions[-1]["size"]
 
-            elif precomputed_decisions:
-                target_center_x = precomputed_decisions[-1]["x_offset"]
-                target_center_y = precomputed_decisions[-1]["y_offset"]
-                target_box_s = precomputed_decisions[-1]["size"]
+                precomputed_decisions.append({
+                    "target_track": target_track,
+                    "size": target_box_s,
+                    "x_offset": target_center_x,
+                    "y_offset": target_center_y,
+                    "decision": decision,
+                    "frame_idx": fidx,
+                    "scene": i
+                })
 
-            precomputed_decisions.append({
-                "target_track": target_track,
-                "size": target_box_s,
-                "x_offset": target_center_x,
-                "y_offset": target_center_y,
-                "decision": decision,
-                "frame_idx": fidx,
-                "scene": i
-            })
+                if writer: writer.writerow((target_track, target_center_x, target_center_y, target_box_s, i, decision, fidx, focus_state))
 
-            if writer: writer.writerow((target_track, target_center_x, target_center_y, target_box_s, i, decision, fidx, focus_state))
-
-            last_speaker = {"track": target_track, "dec": decision}
+                last_speaker = {"track": target_track, "dec": decision}
+            except _FrameUnreadable:
+                # A frame that fails to decode when a focus score is needed gets no decision,
+                # as before. Frames that never need decoding are not checked for this.
+                continue
 
     if vOut_debug is not None: vOut_debug.release()
     return precomputed_decisions

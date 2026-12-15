@@ -257,7 +257,7 @@ class RunWorker(QObject):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("AutoReframer")
+        self.setWindowTitle("AutoReframer-Enhanced")
         self.resize(920, 780)
 
         self._start_time = None

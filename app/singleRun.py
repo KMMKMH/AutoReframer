@@ -1,7 +1,7 @@
 import time, os, glob, pickle, torch, traceback, sys, copy
 from shutil import rmtree
 
-from TalkNet_ASD.utils.helpers import apply_resource_settings, auto_reframer_infrence, build_ratio_configs, cleanup_run_resources, clear_frame_cache, crop_video, decisions_inference, evaluate_network, get_resource_path, get_video_w_h, inference_video, open_writer, release_run_resources, run_ffmpeg_command, scene_detect, track_shot, wait_for_memory_headroom
+from TalkNet_ASD.utils.helpers import BackgroundSceneDetect, fit_scenes_to_frames, apply_resource_settings, auto_reframer_infrence, build_ratio_configs, cleanup_run_resources, clear_frame_cache, crop_videos, decisions_inference, evaluate_network, get_resource_path, get_video_w_h, inference_video, open_writer, release_run_resources, run_ffmpeg_command, scene_detect, track_shot, wait_for_memory_headroom
 from TalkNet_ASD.utils.premiere import get_premiere_xml_settings, write_xml, probe_media
 
 _active_run_writers = None
@@ -110,6 +110,12 @@ def _main_impl(args):
     args.videoFilePath = os.path.join(args.pyaviPath, 'video.avi')
     
     args.audioFilePath = os.path.join(args.pyaviPath, 'audio.wav')
+
+    # Scene detection only reads the source video, so run it on a background thread
+    # while ffmpeg extracts the audio and frames. Results are identical to running it after.
+    args.videoFilePath = args.videoPath
+    scene_job = BackgroundSceneDetect(args, threshold=24)
+
     if args.durationSec == 0:
         command = [
             ffmpeg,
@@ -168,7 +174,9 @@ def _main_impl(args):
     print(f"{time.strftime("%Y-%m-%d %H:%M:%S")} Extract the frames and save in \"{args.pyframesPath}\"", flush=True)
 
     print(f"{time.strftime("%Y-%m-%d %H:%M:%S")} Detecting scenes...", flush=True)
-    scene = scene_detect(args, threshold=24)
+    scene = scene_job.result()
+    if args.durationSec != 0:
+        scene = fit_scenes_to_frames(args, scene, len(glob.glob(os.path.join(args.pyframesPath, '*.jpg'))))
     print(f"{time.strftime("%Y-%m-%d %H:%M:%S")} Scene detection and save in \"{args.pyworkPath}\"", flush=True)
 
     print(f"{time.strftime("%Y-%m-%d %H:%M:%S")} Detecting faces...", flush=True)
@@ -190,8 +198,7 @@ def _main_impl(args):
     flist = glob.glob(os.path.join(args.pyframesPath, '*.jpg'))
     flist.sort()
 
-    for ii, track in enumerate(allTracks):
-        vidTracks.append(crop_video(args, flist, track, ffmpeg, os.path.join(args.pycropPath, '%05d'%ii)))
+    vidTracks = crop_videos(args, flist, allTracks, ffmpeg)
     clear_frame_cache()
     
     savePath = os.path.join(args.pyworkPath, 'tracks.pckl')
