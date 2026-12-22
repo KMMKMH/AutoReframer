@@ -2,8 +2,8 @@ import sys, time, os, argparse, glob, pickle, copy
 import tqdm
 from shutil import rmtree
 
-from TalkNet_ASD.utils.helpers import BackgroundSceneDetect, fit_scenes_to_frames, apply_resource_settings, auto_reframer_infrence, build_debug_log_path, build_ratio_configs, cleanup_run_resources, clear_frame_cache, crop_videos, decisions_inference, evaluate_network, get_video_w_h, inference_video, install_signal_handlers, open_writer, run_ffmpeg_command, scene_detect, tee_output_to_log, track_shot, wait_for_memory_headroom
-from TalkNet_ASD.utils.premiere import probe_media, write_xml
+from TalkNet_ASD.utils.helpers import BackgroundSceneDetect, fit_scenes_to_frames, apply_resource_settings, apply_scene_face_defaults, auto_reframer_infrence, build_debug_log_path, build_ratio_configs, cleanup_run_resources, clear_frame_cache, crop_videos, decisions_inference, evaluate_network, get_video_w_h, inference_video, install_signal_handlers, open_writer, run_ffmpeg_command, scene_detect, tee_output_to_log, track_shot, wait_for_memory_headroom
+from TalkNet_ASD.utils.premiere import get_premiere_xml_settings, probe_media, write_xml
 
 _active_run_writers = None
 
@@ -20,7 +20,7 @@ parser = argparse.ArgumentParser(description = "TalkNet Auto Reframer")
 parser.add_argument(
     "--ratio",
     choices=["9:16", "1:1", "both"],
-    default="9:16",
+    default="both",
     help="Aspect ratio of the output video. Choose 9:16, 1:1, or both."
 )
 
@@ -38,21 +38,22 @@ parser.add_argument(
 
 parser.add_argument(
     '--sceneFaces',
-    action='store_true',
-    help='Try to fit all faces in the crop, or the most nearby faces when all faces do not fit'
+    action=argparse.BooleanOptionalAction,
+    default=None,
+    help='Try to fit all faces in the crop, or the most nearby faces when all faces do not fit. Default: on for 1:1, off for 9:16.'
 )
 
 parser.add_argument(
     '--sceneFaceMaxDistance',
     type=float,
-    default=1.0,
+    default=None,
     help='Maximum face-group spread to try fitting in the crop, as a crop width ratio'
 )
 
 parser.add_argument(
     '--sceneFaceOutsideMaxDistance',
     type=float,
-    default=1.0,
+    default=None,
     help='Maximum center spread for outside scene faces that spoke in the scene, as a crop width ratio'
 )
 
@@ -129,7 +130,7 @@ parser.add_argument(
 parser.add_argument(
     '--panDeadzoneWidth',
     type=float,
-    default=0.1,
+    default=0.125,
     help=(
         'Horizontal dead-zone width (relative to clip width) where the face can move '
         'without triggering camera panning. When the face exits this zone, the camera pans '
@@ -178,7 +179,7 @@ parser.add_argument(
 parser.add_argument(
     '--maxMissedDetSec',
     type=float,
-    default=1.5,
+    default=5.0,
     help=(
         'Maximum allowed gap (in seconds) of missed detections before a face track is terminated.'
     )
@@ -288,7 +289,7 @@ parser.add_argument(
 parser.add_argument(
     '--panDeadzoneWidth1x1',
     type=float,
-    default=None,
+    default=0.15,
     help=(
         'Horizontal dead-zone width (relative to clip width) where the face can move '
         'without triggering camera panning. When the face exits this zone, the camera pans '
@@ -320,6 +321,7 @@ parser.add_argument(
 
 args = parser.parse_args()
 apply_resource_settings(args)
+apply_scene_face_defaults(args)
 build_ratio_configs(args)
 
 
@@ -568,21 +570,53 @@ def _main_impl():
 
         ar_w, ar_h = ratio
         target_w = min(int(frame_h * ar_w / ar_h), frame_w)
+        premiere_settings = get_premiere_xml_settings(ratio, frame_w, frame_h)
 
-        values = auto_reframer_infrence(copy.deepcopy(precomputed_decisions), ratio, cfg, args, faces_per_frame, target_w, frame_w, frame_h, flist, ffmpeg, writers=writers)
+        values = auto_reframer_infrence(
+            copy.deepcopy(precomputed_decisions),
+            ratio,
+            cfg,
+            args,
+            faces_per_frame,
+            target_w,
+            frame_w,
+            frame_h,
+            flist,
+            ffmpeg,
+            writers=writers,
+            premiere_target_w=premiere_settings["target_w"],
+            premiere_scale=premiere_settings["scale"],
+        )
         
         max_when = max(v["time"] for v in values) if values else -1
         min_when = min(v["time"] for v in values) if values else -1
         print("dur:", dur, "min_when:", min_when, "max_when:", max_when)
         print("fps:", m["fps"], "ffprobe frames:", m["duration_frames"], "jpg frames:", len(flist))
         name = f"{args.inputVideo}_{ratio}"
-        SCALE = 100
+        SCALE = premiere_settings["scale"]
 
         print("ratio:", ratio)
         print("scale:", SCALE)
-        print("target_w:", target_w, "which is also seq_w")
-        print("frame_h:", frame_h, "which is also seq_h")
-        write_xml(xml_path, name, ratio, target_w, frame_h, fps, scene, video_in, video_out, m["duration_frames"], values, m, SCALE)
+        print("target_w:", target_w, "used for AutoReframer inference")
+        print("premiere_target_w:", premiere_settings["target_w"], "used for Premiere offsets")
+        print("seq_w:", premiere_settings["seq_w"])
+        print("seq_h:", premiere_settings["seq_h"])
+        write_xml(
+            xml_path,
+            name,
+            ratio,
+            premiere_settings["seq_w"],
+            premiere_settings["seq_h"],
+            fps,
+            scene,
+            video_in,
+            video_out,
+            m["duration_frames"],
+            values,
+            m,
+            SCALE,
+            target_w=premiere_settings["target_w"],
+        )
 
     cleanup_run_resources(args, writers)
     _active_run_writers = None

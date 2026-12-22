@@ -168,6 +168,31 @@ def get_video_w_h(flist):
     frame_h, frame_w = first_frame.shape[:2]
     return frame_h, frame_w
 
+def apply_scene_face_defaults(args):
+    """
+    Fill in the scene-face options that were not given on the command line, using the app's defaults:
+    fit faces in the 1:1 crop, but not in the 9:16 crop.
+    """
+    by_ratio = args.sceneFaces is None
+    distance_given = args.sceneFaceMaxDistance is not None or args.sceneFaceOutsideMaxDistance is not None
+
+    if by_ratio:
+        args.sceneFaces = args.ratio != "9:16" or distance_given
+
+    # sceneFaces covers the whole run, so with both ratios a distance of 0 turns it off for 9:16 only.
+    only_1x1 = by_ratio and args.ratio == "both" and not distance_given
+    if only_1x1:
+        if args.sceneFaceMaxDistance1x1 is None:
+            args.sceneFaceMaxDistance1x1 = 1.0
+        if args.sceneFaceOutsideMaxDistance1x1 is None:
+            args.sceneFaceOutsideMaxDistance1x1 = 1.0
+
+    default_distance = 0 if only_1x1 else 1.0
+    if args.sceneFaceMaxDistance is None:
+        args.sceneFaceMaxDistance = default_distance
+    if args.sceneFaceOutsideMaxDistance is None:
+        args.sceneFaceOutsideMaxDistance = default_distance
+
 def build_ratio_configs(args):
     if not hasattr(args, "sceneFaceOutsideMaxDistance"):
         args.sceneFaceOutsideMaxDistance = 1.2

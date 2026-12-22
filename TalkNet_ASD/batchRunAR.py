@@ -130,8 +130,8 @@ def _build_model_command(video_arg, batch_id, args):
         cmd.append("--blurCheck")
     if args.debug:
         cmd.append("--debug")
-    if args.sceneFaces:
-        cmd.append("--sceneFaces")
+    if args.sceneFaces is not None:
+        cmd.append("--sceneFaces" if args.sceneFaces else "--no-sceneFaces")
     if args.sceneFaceMaxDistance is not None:
         cmd.extend(["--sceneFaceMaxDistance", str(args.sceneFaceMaxDistance)])
     if args.sceneFaceOutsideMaxDistance is not None:
@@ -240,7 +240,7 @@ def main():
     parser.add_argument(
         "--ratio",
         choices=["9:16", "1:1", "both"],
-        default="9:16",
+        default="both",
         help="Aspect ratio of the output video. Choose 9:16, 1:1, or both"
     )
     parser.add_argument(
@@ -395,8 +395,9 @@ def main():
     )
     parser.add_argument(
         "--sceneFaces",
-        action="store_true",
-        help="Try to fit all faces in the crop, or the most nearby faces when all faces do not fit"
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Try to fit all faces in the crop, or the most nearby faces when all faces do not fit. Default: on for 1:1, off for 9:16"
     )
     parser.add_argument(
         "--sceneFaceMaxDistance",
