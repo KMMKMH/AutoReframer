@@ -2,7 +2,7 @@ import sys, time, os, argparse, glob, pickle, copy
 import tqdm
 from shutil import rmtree
 
-from TalkNet_ASD.utils.helpers import apply_resource_settings, auto_reframer_infrence, build_debug_log_path, build_ratio_configs, cleanup_run_resources, clear_frame_cache, crop_video, decisions_inference, evaluate_network, get_video_w_h, inference_video, install_signal_handlers, open_writer, run_ffmpeg_command, scene_detect, tee_output_to_log, track_shot, wait_for_memory_headroom
+from TalkNet_ASD.utils.helpers import BackgroundSceneDetect, fit_scenes_to_frames, apply_resource_settings, auto_reframer_infrence, build_debug_log_path, build_ratio_configs, cleanup_run_resources, clear_frame_cache, crop_videos, decisions_inference, evaluate_network, get_video_w_h, inference_video, install_signal_handlers, open_writer, run_ffmpeg_command, scene_detect, tee_output_to_log, track_shot, wait_for_memory_headroom
 from TalkNet_ASD.utils.premiere import probe_media, write_xml
 
 _active_run_writers = None
@@ -417,6 +417,12 @@ def _main_impl():
     args.videoFilePath = os.path.join(args.pyaviPath, 'video.avi')
     
     args.audioFilePath = os.path.join(args.pyaviPath, 'audio.wav')
+
+    # Scene detection only reads the source video, so run it on a background thread
+    # while ffmpeg extracts the audio and frames. Results are identical to running it after.
+    args.videoFilePath = args.videoPath
+    scene_job = BackgroundSceneDetect(args, threshold=24)
+
     if args.durationSec == 0:
         command = [
             ffmpeg,
@@ -474,7 +480,9 @@ def _main_impl():
     args.videoFilePath = args.videoPath
     sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Extract the frames and save in \"%s\" \r\n" %(args.pyframesPath))
 
-    scene = scene_detect(args, threshold=24)
+    scene = scene_job.result()
+    if args.durationSec != 0:
+        scene = fit_scenes_to_frames(args, scene, len(glob.glob(os.path.join(args.pyframesPath, '*.jpg'))))
     sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Scene detection and save in \"%s\" \r\n" %(args.pyworkPath))	
 
     wait_for_memory_headroom(args, "Face detection", writers=writers)
@@ -493,8 +501,7 @@ def _main_impl():
     flist = glob.glob(os.path.join(args.pyframesPath, '*.jpg'))
     flist.sort()
 
-    for ii, track in tqdm.tqdm(enumerate(allTracks), total = len(allTracks), desc="Video face cropping"):
-        vidTracks.append(crop_video(args, flist, track, ffmpeg, os.path.join(args.pycropPath, '%05d'%ii)))
+    vidTracks = crop_videos(args, flist, allTracks, ffmpeg, show_progress=True)
     clear_frame_cache()
     
     savePath = os.path.join(args.pyworkPath, 'tracks.pckl')
