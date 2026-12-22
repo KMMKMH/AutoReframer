@@ -165,19 +165,19 @@ python -m TalkNet_ASD.talkNetAR --help
 - `--durationSec` - Duration to process in seconds (default: 0 = entire video)
 - `--fps` - Frames per second for processing (default: 25)
 - `--minShotDurationSec` - Minimum shot length in seconds; shorter shots are ignored/merged (default: 1.5)
-- `--ratio` - Output aspect ratio: `9:16`, `1:1`, or `both` (default: `9:16`)
+- `--ratio` - Output aspect ratio: `9:16`, `1:1`, or `both` (default: `both`)
 
 #### Face Detection & Tracking
 - `--faceDetDownscale` - Downscale factor before detection, 0.6 = faster but less accurate (default: 0.6)
 - `--minFaceSizePx` - Minimum face size in pixels (default: 1)
 - `--faceCropScale` - How much to expand face box for crop (default: 0.40)
 - `--minTrackFrames` - Minimum consecutive frames to keep a face (default: 3)
-- `--maxMissedDetSec` - Max gap before dropping face track in seconds (default: 1.5)
+- `--maxMissedDetSec` - Max gap before dropping face track in seconds (default: 5.0)
 - `--minAvgFaceSizeRatio` - Minimum face size as a ratio of the average tracked face size (default: 0.65)
 - `--faceEmbeddingSimThreshold` - Minimum cosine similarity used to connect detections when IOU tracking fails (default: 0.35)
 
 #### Camera Panning (Reframing)
-- `--panDeadzoneWidth` - Horizontal dead-zone where face can move without panning (0-1 relative to width, default: 0.1)
+- `--panDeadzoneWidth` - Horizontal dead-zone where face can move without panning (0-1 relative to width, default: 0.125)
 - `--panResponse` - Camera responsiveness (0-1, default: 0.95). Lower = smoother/slower, higher = quicker
 - `--premiereMaxPixelError` - Max pixel deviation allowed in keyframes (default: 20)
 - `--premiereEmaAlpha` - Smoothing for keyframes, lower = smoother (default: 0.08)
@@ -190,7 +190,7 @@ python -m TalkNet_ASD.talkNetAR --help
 - `--torchGpuMemoryFraction` - Target fraction of total GPU memory reserved for PyTorch; use 0 to disable the cap (default: 0.85)
 
 #### Features and Debugging
-- `--sceneFaces` - Enable scene-faces detection for all or most faces in scenes
+- `--sceneFaces` / `--no-sceneFaces` - Fit all or most faces of a scene in the crop. If neither is passed, it is on for 1:1 and off for 9:16; passing a scene-face distance below also turns it on for 9:16
 - `--sceneFaceMaxDistance` - Maximum face-group spread to try fitting in the crop, as a crop width ratio (default: 1.0)
 - `--sceneFaceOutsideMaxDistance` - Maximum center spread for outside scene faces that spoke in the scene, as a crop width ratio (default: 1.0)
 - `--debug` - Enable debug output mode
@@ -198,12 +198,12 @@ python -m TalkNet_ASD.talkNetAR --help
 
 #### 1:1 Ratio Overrides
 
-If not set, the 1:1 ratio output will use the same values used to process the 9:16 ratio output.
+Used when both ratios are processed. If not set, the 1:1 ratio output will use the same values used to process the 9:16 ratio output, except `--panDeadzoneWidth1x1`, which defaults to 0.15 as in the app.
 
 - `--premiereMaxPixelError1x1` - An override of the parameter `--premiereMaxPixelError` for the 1:1 ratio output
 - `--premiereEmaAlpha1x1` - An override of the parameter `--premiereEmaAlpha` for the 1:1 ratio output
 - `--panResponse1x1` - An override of the parameter `--panResponse` for the 1:1 ratio output
-- `--panDeadzoneWidth1x1` - An override of the parameter `--panDeadzoneWidth` for the 1:1 ratio output
+- `--panDeadzoneWidth1x1` - An override of the parameter `--panDeadzoneWidth` for the 1:1 ratio output (default: 0.15)
 - `--minShotDurationSec1x1` - An override of the parameter `--minShotDurationSec` for the 1:1 ratio output
 - `--sceneFaceMaxDistance1x1` - An override of the parameter `--sceneFaceMaxDistance` for the 1:1 ratio output
 - `--sceneFaceOutsideMaxDistance1x1` - An override of the parameter `--sceneFaceOutsideMaxDistance` for the 1:1 ratio output
@@ -220,9 +220,9 @@ If not set, the 1:1 ratio output will use the same values used to process the 9:
 - 1:1 overrides: `--premiereMaxPixelError1x1`, `--premiereEmaAlpha1x1`, `--panResponse1x1`, `--panDeadzoneWidth1x1`, `--minShotDurationSec1x1`, `--sceneFaceMaxDistance1x1`, `--sceneFaceOutsideMaxDistance1x1`
 - Face tracking: `--faceDetDownscale`, `--minFaceSizePx`, `--faceCropScale`, `--minTrackFrames`, `--maxMissedDetSec`, `--minAvgFaceSizeRatio`, `--faceEmbeddingSimThreshold`
 - Resource controls: `--numWorkers`, `--resourceMode`, `--minFreeRamGb`, `--useGpuFaceDetection` / `--no-useGpuFaceDetection`, `--torchGpuMemoryFraction`
-- Features: `--sceneFaces`, `--sceneFaceMaxDistance`, `--sceneFaceOutsideMaxDistance`, `--blurCheck`, `--debug`
+- Features: `--sceneFaces` / `--no-sceneFaces`, `--sceneFaceMaxDistance`, `--sceneFaceOutsideMaxDistance`, `--blurCheck`, `--debug`
 
-CLI batch defaults are mostly pass-through defaults to `talkNetAR`; current explicit batch defaults are `--inputDir inputs`, `--outputDir outputs`, `--ratio 9:16`, `--numWorkers 6`, `--resourceMode balanced`, `--minFreeRamGb 2.0`, and GPU face detection enabled.
+CLI batch defaults are mostly pass-through defaults to `talkNetAR`; current explicit batch defaults are `--inputDir inputs`, `--outputDir outputs`, `--ratio both`, `--numWorkers 6`, `--resourceMode balanced`, `--minFreeRamGb 2.0`, and GPU face detection enabled.
 
 ## Example Usage
 
@@ -276,6 +276,8 @@ The app stores its settings in `%USERPROFILE%\TalkNetUI\params.json` and exposes
 - Output ratios: default is `both`; 9:16 scene faces off by default, 1:1 scene faces on by default; both scene face distances default to 1.0
 - 1:1 overrides: pan deadzone override enabled at 0.15 by default; pan response, Premiere max pixel error, Premiere EMA alpha, and minimum shot duration overrides are available but disabled by default
 - Diagnostics: blur check disabled, debug disabled
+
+The CLI uses the same processing defaults as the app, but it does not read `params.json`, so settings changed in the app must also be passed to the CLI.
 
 Unlike the CLI, the app uses bundled resource paths for FFmpeg and the TalkNet model instead of exposing `ffmpegPath` or `talknetModelPath` fields.
 
