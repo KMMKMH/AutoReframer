@@ -4,6 +4,7 @@ from shutil import rmtree
 
 from TalkNet_ASD.utils.helpers import BackgroundSceneDetect, fit_scenes_to_frames, apply_resource_settings, apply_scene_face_defaults, auto_reframer_infrence, build_debug_log_path, build_ratio_configs, cleanup_run_resources, clear_frame_cache, crop_videos, decisions_inference, evaluate_network, get_video_w_h, inference_video, install_signal_handlers, open_writer, run_ffmpeg_command, scene_detect, tee_output_to_log, track_shot, wait_for_memory_headroom
 from TalkNet_ASD.utils.premiere import get_premiere_xml_settings, probe_media, write_xml
+from TalkNet_ASD.utils.ratios import RATIOS, describe_overrides, ratio_argument, ratio_names
 
 _active_run_writers = None
 
@@ -19,9 +20,9 @@ parser = argparse.ArgumentParser(description = "TalkNet Auto Reframer")
 
 parser.add_argument(
     "--ratio",
-    choices=["9:16", "1:1", "both"],
+    type=ratio_argument,
     default="both",
-    help="Aspect ratio of the output video. Choose 9:16, 1:1, or both."
+    help="Aspect ratio of the output video: 9:16, 1:1 or 4:5. Use a comma-separated list for several, both for 9:16 and 1:1, or all."
 )
 
 parser.add_argument(
@@ -40,7 +41,7 @@ parser.add_argument(
     '--sceneFaces',
     action=argparse.BooleanOptionalAction,
     default=None,
-    help='Try to fit all faces in the crop, or the most nearby faces when all faces do not fit. Default: on for 1:1, off for 9:16.'
+    help='Try to fit all faces in the crop, or the most nearby faces when all faces do not fit. Default: on for 1:1 and 4:5, off for 9:16.'
 )
 
 parser.add_argument(
@@ -319,6 +320,69 @@ parser.add_argument(
 )
 
 
+#------------------------------OPTIONAL FOR 4:5------------------------------
+
+
+parser.add_argument(
+    '--premiereMaxPixelError4x5',
+    type=int,
+    default=None,
+    help=(
+        'Maximum allowed pixel deviation from precomputed x-offset decisions when generating keyframes. '
+        'Limits drift/lag in Premiere.'
+    )
+)
+
+parser.add_argument(
+    '--premiereEmaAlpha4x5',
+    type=float,
+    default=None,
+    help='EMA alpha used to smooth Premiere keyframes and reduce jitter (lower = smoother).'
+)
+
+parser.add_argument(
+    '--panResponse4x5',
+    type=float,
+    default=None,
+    help=(
+        'How aggressively the camera follows target position (0–1). '
+        'Lower values = smoother/slower response; higher values = quicker response.'
+    )
+)
+
+parser.add_argument(
+    '--panDeadzoneWidth4x5',
+    type=float,
+    default=0.15,
+    help=(
+        'Horizontal dead-zone width (relative to clip width) where the face can move '
+        'without triggering camera panning. When the face exits this zone, the camera pans '
+        'to keep the face in frame.'
+    )
+)
+
+parser.add_argument(
+    '--minShotDurationSec4x5',
+    type=float,
+    default=None,
+    help='Minimum allowed shot length (in seconds). Shorter shots are ignored/merged.'
+)
+
+parser.add_argument(
+    '--sceneFaceMaxDistance4x5',
+    type=float,
+    default=None,
+    help='Maximum face-group spread to try fitting in the 4:5 crop, as a crop width ratio'
+)
+
+parser.add_argument(
+    '--sceneFaceOutsideMaxDistance4x5',
+    type=float,
+    default=None,
+    help='Maximum center spread for outside 4:5 scene faces that spoke in the scene, as a crop width ratio'
+)
+
+
 args = parser.parse_args()
 apply_resource_settings(args)
 apply_scene_face_defaults(args)
@@ -342,15 +406,6 @@ def _main_impl():
 
     start_time = time.time()
 
-    def print_1x1_ratio(param, ratio, *args):
-        for arg in args:
-            if arg == False:
-                return ""
-            
-        if param and ratio == "both":
-            return f"/ 1:1 ratio's value: {param}"
-        
-        return ""
 
     print(f"Starting Model: {time.strftime("%Y-%m-%d %H:%M:%S")}")
 
@@ -363,24 +418,24 @@ def _main_impl():
     print(f"outputDir: {args.outputDir}")
     print(f"fps: {args.fps}")
     print(f"sceneFaces: {args.sceneFaces}")
-    print(f"sceneFaceMaxDistance: {args.sceneFaceMaxDistance if args.sceneFaces else False}", print_1x1_ratio(args.sceneFaceMaxDistance1x1, args.ratio, args.sceneFaces))
-    print(f"sceneFaceOutsideMaxDistance: {args.sceneFaceOutsideMaxDistance if args.sceneFaces else False}", print_1x1_ratio(args.sceneFaceOutsideMaxDistance1x1, args.ratio, args.sceneFaces))
+    print(f"sceneFaceMaxDistance: {args.sceneFaceMaxDistance if args.sceneFaces else False}", describe_overrides(args, "sceneFaceMaxDistance") if args.sceneFaces else "")
+    print(f"sceneFaceOutsideMaxDistance: {args.sceneFaceOutsideMaxDistance if args.sceneFaces else False}", describe_overrides(args, "sceneFaceOutsideMaxDistance") if args.sceneFaces else "")
     print(f"debug: {args.debug}")
     print(f"blurCheck: {args.blurCheck}")
     print(f"startSec: {args.startSec}")
     print(f"durationSec: {args.durationSec}")
     print(f"minFaceSizePx: {args.minFaceSizePx}")
     print(f"faceCropScale: {args.faceCropScale}")
-    print(f"panDeadzoneWidth: {args.panDeadzoneWidth}", print_1x1_ratio(args.panDeadzoneWidth1x1, args.ratio))
-    print(f"panResponse: {args.panResponse}", print_1x1_ratio(args.panResponse1x1, args.ratio))
-    print(f"minShotDurationSec: {args.minShotDurationSec}", print_1x1_ratio(args.minShotDurationSec1x1, args.ratio))
+    print(f"panDeadzoneWidth: {args.panDeadzoneWidth}", describe_overrides(args, "panDeadzoneWidth"))
+    print(f"panResponse: {args.panResponse}", describe_overrides(args, "panResponse"))
+    print(f"minShotDurationSec: {args.minShotDurationSec}", describe_overrides(args, "minShotDurationSec"))
     print(f"faceDetDownscale: {args.faceDetDownscale}")
     print(f"minTrackFrames: {args.minTrackFrames}")
     print(f"maxMissedDetSec: {args.maxMissedDetSec}")
     print(f"minAvgFaceSizeRatio: {args.minAvgFaceSizeRatio}")
     print(f"faceEmbeddingSimThreshold: {args.faceEmbeddingSimThreshold}")
-    print(f"premiereMaxPixelError: {args.premiereMaxPixelError}", print_1x1_ratio(args.premiereMaxPixelError1x1, args.ratio))
-    print(f"premiereEmaAlpha: {args.premiereEmaAlpha}", print_1x1_ratio(args.premiereEmaAlpha1x1, args.ratio))
+    print(f"premiereMaxPixelError: {args.premiereMaxPixelError}", describe_overrides(args, "premiereMaxPixelError"))
+    print(f"premiereEmaAlpha: {args.premiereEmaAlpha}", describe_overrides(args, "premiereEmaAlpha"))
     print(f"numWorkers: {args.numWorkers}")
     print(f"resourceMode: {args.resourceMode}")
     print(f"minFreeRamGb: {args.minFreeRamGb}")
@@ -523,13 +578,7 @@ def _main_impl():
         pickle.dump(scores, fil)
     sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Scores extracted and saved in \"%s\" \r\n" %args.pyworkPath)
 
-    ratios = []
-    if args.ratio == "9:16":
-        ratios = [(9, 16)]
-    elif args.ratio == "1:1":
-        ratios = [(1, 1)]
-    elif args.ratio == "both":
-        ratios = [(9, 16), (1, 1)]
+    ratios = [RATIOS[name] for name in ratio_names(args.ratio)]
     
     frame_h, frame_w = get_video_w_h(flist)    
     fps = args.fps
@@ -555,12 +604,7 @@ def _main_impl():
     )
 
     for ratio in ratios:
-        cfg = args.ratio_config
-        if len(ratios) > 1:
-            if ratio == (9, 16):
-                cfg = args.ratio_config
-            else:
-                cfg = args.ratio_config_1x1
+        cfg = args.ratio_overrides.get(ratio, args.ratio_config)
 
         if args.debug:
             open_writer(f"dead_zone_{ratio}", args, writers)

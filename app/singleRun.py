@@ -3,6 +3,7 @@ from shutil import rmtree
 
 from TalkNet_ASD.utils.helpers import BackgroundSceneDetect, fit_scenes_to_frames, apply_resource_settings, auto_reframer_infrence, build_ratio_configs, cleanup_run_resources, clear_frame_cache, crop_videos, decisions_inference, evaluate_network, get_resource_path, get_video_w_h, inference_video, open_writer, release_run_resources, run_ffmpeg_command, scene_detect, track_shot, wait_for_memory_headroom
 from TalkNet_ASD.utils.premiere import get_premiere_xml_settings, write_xml, probe_media
+from TalkNet_ASD.utils.ratios import RATIOS, describe_overrides, ratio_names
 
 _active_run_writers = None
 
@@ -17,18 +18,6 @@ def _main_impl(args):
     start_time = time.time()
     if not hasattr(args, "sceneFaceOutsideMaxDistance"):
         args.sceneFaceOutsideMaxDistance = 1.2
-    if not hasattr(args, "sceneFaceOutsideMaxDistance1x1"):
-        args.sceneFaceOutsideMaxDistance1x1 = None
-
-    def print_1x1_ratio(param, ratio, *args):
-        for arg in args:
-            if arg == False:
-                return ""
-            
-        if param and ratio == "both":
-            return f"/ 1:1 ratio's value: {param}"
-        
-        return ""
 
     print(f"Starting Model: {time.strftime("%Y-%m-%d %H:%M:%S")}", flush=True)
 
@@ -43,22 +32,22 @@ def _main_impl(args):
     print(f"blurCheck: {args.blurCheck}", flush=True)
     print(f"debug: {args.debug}", flush=True)
     print(f"sceneFaces: {args.sceneFaces}", flush=True)
-    print(f"sceneFaceMaxDistance: {args.sceneFaceMaxDistance if args.sceneFaces else False}", print_1x1_ratio(args.sceneFaceMaxDistance1x1, args.ratio, args.sceneFaces), flush=True)
-    print(f"sceneFaceOutsideMaxDistance: {args.sceneFaceOutsideMaxDistance if args.sceneFaces else False}", print_1x1_ratio(args.sceneFaceOutsideMaxDistance1x1, args.ratio, args.sceneFaces), flush=True)
+    print(f"sceneFaceMaxDistance: {args.sceneFaceMaxDistance if args.sceneFaces else False}", describe_overrides(args, "sceneFaceMaxDistance") if args.sceneFaces else "", flush=True)
+    print(f"sceneFaceOutsideMaxDistance: {args.sceneFaceOutsideMaxDistance if args.sceneFaces else False}", describe_overrides(args, "sceneFaceOutsideMaxDistance") if args.sceneFaces else "", flush=True)
     print(f"startSec: {args.startSec}", flush=True)
     print(f"durationSec: {args.durationSec}", flush=True)
     print(f"minFaceSizePx: {args.minFaceSizePx}", flush=True)
     print(f"faceCropScale: {args.faceCropScale}", flush=True)
-    print(f"panDeadzoneWidth: {args.panDeadzoneWidth}", print_1x1_ratio(args.panDeadzoneWidth1x1, args.ratio), flush=True)
-    print(f"panResponse: {args.panResponse}", print_1x1_ratio(args.panResponse1x1, args.ratio), flush=True)
-    print(f"minShotDurationSec: {args.minShotDurationSec}", print_1x1_ratio(args.minShotDurationSec1x1, args.ratio), flush=True)
+    print(f"panDeadzoneWidth: {args.panDeadzoneWidth}", describe_overrides(args, "panDeadzoneWidth"), flush=True)
+    print(f"panResponse: {args.panResponse}", describe_overrides(args, "panResponse"), flush=True)
+    print(f"minShotDurationSec: {args.minShotDurationSec}", describe_overrides(args, "minShotDurationSec"), flush=True)
     print(f"faceDetDownscale: {args.faceDetDownscale}", flush=True)
     print(f"minTrackFrames: {args.minTrackFrames}", flush=True)
     print(f"maxMissedDetSec: {args.maxMissedDetSec}", flush=True)
     print(f"minAvgFaceSizeRatio: {getattr(args, 'minAvgFaceSizeRatio', 0.65)}", flush=True)
     print(f"faceEmbeddingSimThreshold: {getattr(args, 'faceEmbeddingSimThreshold', 0.35)}", flush=True)
-    print(f"premiereMaxPixelError: {args.premiereMaxPixelError}", print_1x1_ratio(args.premiereMaxPixelError1x1, args.ratio), flush=True)
-    print(f"premiereEmaAlpha: {args.premiereEmaAlpha}", print_1x1_ratio(args.premiereEmaAlpha1x1, args.ratio), flush=True)
+    print(f"premiereMaxPixelError: {args.premiereMaxPixelError}", describe_overrides(args, "premiereMaxPixelError"), flush=True)
+    print(f"premiereEmaAlpha: {args.premiereEmaAlpha}", describe_overrides(args, "premiereEmaAlpha"), flush=True)
     print(f"numWorkers: {args.numWorkers}", flush=True)
     print(f"resourceMode: {getattr(args, 'resourceMode', 'balanced')}", flush=True)
     print(f"minFreeRamGb: {getattr(args, 'minFreeRamGb', 2.0)}", flush=True)
@@ -221,13 +210,7 @@ def _main_impl(args):
         pickle.dump(scores, fil)
     print(f"{time.strftime("%Y-%m-%d %H:%M:%S")} Scores extracted and saved in \"{args.pyworkPath}\"", flush=True)
 
-    ratios = []
-    if args.ratio == "9:16":
-        ratios = [(9, 16)]
-    elif args.ratio == "1:1":
-        ratios = [(1, 1)]
-    elif args.ratio == "both":
-        ratios = [(9, 16), (1, 1)]
+    ratios = [RATIOS[name] for name in ratio_names(args.ratio)]
 
     frame_h, frame_w = get_video_w_h(flist)    
     fps = args.fps
@@ -254,12 +237,7 @@ def _main_impl(args):
     )
 
     for ratio in ratios:
-        cfg = args.ratio_config
-        if len(ratios) > 1:
-            if ratio == (9, 16):
-                cfg = args.ratio_config
-            else:
-                cfg = args.ratio_config_1x1
+        cfg = args.ratio_overrides.get(ratio, args.ratio_config)
 
         if args.debug:
             open_writer(f"dead_zone_{ratio}", args, writers)

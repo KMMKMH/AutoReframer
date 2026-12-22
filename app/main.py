@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from TalkNet_ASD.utils.helpers import cleanup_run_resources, get_resource_path, terminate_process_tree
+from TalkNet_ASD.utils.ratios import ratio_names, ratio_setting
 
 CONFIG_PATH = os.path.join(
     os.path.expanduser("~"),
@@ -65,8 +66,10 @@ DEFAULT_PARAMS = {
     "ratio": "both",
     "sceneFaces9x16": False,
     "sceneFaces1x1": True,
+    "sceneFaces4x5": True,
     "sceneFaceMaxDistance9x16": 1.0,
     "sceneFaceMaxDistance1x1Ui": 1.0,
+    "sceneFaceMaxDistance4x5Ui": 1.0,
     "sceneFaceOutsideMaxDistance9x16": 1.0,
     "sceneFaceOutsideMaxDistance1x1Ui": 1.0,
     "panDeadzoneWidth1x1Enabled": True,
@@ -79,6 +82,17 @@ DEFAULT_PARAMS = {
     "premiereEmaAlpha1x1": 0.08,
     "minShotDurationSec1x1Enabled": False,
     "minShotDurationSec1x1": 1.5,
+    "sceneFaceOutsideMaxDistance4x5Ui": 1.0,
+    "panDeadzoneWidth4x5Enabled": True,
+    "panDeadzoneWidth4x5": 0.15,
+    "panResponse4x5Enabled": False,
+    "panResponse4x5": 0.95,
+    "premiereMaxPixelError4x5Enabled": False,
+    "premiereMaxPixelError4x5": 20,
+    "premiereEmaAlpha4x5Enabled": False,
+    "premiereEmaAlpha4x5": 0.08,
+    "minShotDurationSec4x5Enabled": False,
+    "minShotDurationSec4x5": 1.5,
 }
 
 
@@ -319,9 +333,11 @@ class MainWindow(QMainWindow):
 
         self.sceneFaces.stateChanged.connect(self.on_scene_faces_changed)
         self.sceneFaces1x1.stateChanged.connect(self.on_scene_faces_changed)
+        self.sceneFaces4x5.stateChanged.connect(self.on_scene_faces_changed)
         self.advanced_toggle.stateChanged.connect(self.on_advanced_toggled)
         self.ratio_9_16.stateChanged.connect(self.on_ratio_changed)
         self.ratio_1_1.stateChanged.connect(self.on_ratio_changed)
+        self.ratio_4_5.stateChanged.connect(self.on_ratio_changed)
 
         self.apply_styles()
         self.load_params()
@@ -503,7 +519,10 @@ class MainWindow(QMainWindow):
 
         self.add_row(self.advanced_body_layout, 20, "Processing Options", advanced_flags, "Optional processing diagnostics and checks.")
 
-        container_layout.addWidget(self._build_ratio_overrides_card())
+        self.overrides_card_1x1 = self._build_ratio_overrides_card("1:1", "1x1")
+        self.overrides_card_4x5 = self._build_ratio_overrides_card("4:5", "4x5")
+        container_layout.addWidget(self.overrides_card_1x1)
+        container_layout.addWidget(self.overrides_card_4x5)
 
         self.bulk_advanced_container.setVisible(False)
         return self.advanced_card
@@ -567,25 +586,54 @@ class MainWindow(QMainWindow):
             "Maximum center spread for outside scene faces that spoke in the scene, as a crop width ratio."
         )
 
+        card_4_5 = Card("4:5", "Controls used for 4:5 portrait output.")
+        grid_4_5 = card_4_5.body_layout
+
+        self.ratio_4_5 = QCheckBox("Enable 4:5")
+        self.sceneFaces4x5 = QCheckBox("Fit all or most faces in crop")
+        self.sceneFaces4x5.setChecked(True)
+        self.sceneFaceMaxDistance4x5Ui = self.make_double(0.0, 10.0, 2, 1.00)
+        self.sceneFaceOutsideMaxDistance4x5Ui = self.make_double(0.0, 10.0, 2, 1.00)
+
+        self.add_row(grid_4_5, 0, "Output", self.ratio_4_5, "Enable 4:5 output.")
+        grid_4_5.addWidget(self._label("Scene Faces"), 1, 0)
+        grid_4_5.addWidget(self.sceneFaces4x5, 1, 1)
+        self.add_row(
+            grid_4_5,
+            2,
+            "Scene Face Max Distance (>=0)",
+            self.sceneFaceMaxDistance4x5Ui,
+            "Maximum face-group spread to try fitting in the crop, as a crop width ratio."
+        )
+        self.add_row(
+            grid_4_5,
+            3,
+            "Outside Face Max Distance (>=0)",
+            self.sceneFaceOutsideMaxDistance4x5Ui,
+            "Maximum center spread for outside scene faces that spoke in the scene, as a crop width ratio."
+        )
+
         self.sceneFaces = self.sceneFaces9x16
         self.sceneFaceMaxDistance = self.sceneFaceMaxDistance9x16
 
         layout.addWidget(card_9_16)
         layout.addWidget(card_1_1)
+        layout.addWidget(card_4_5)
 
         return container
 
-    def _build_ratio_overrides_card(self) -> QWidget:
-        self.ratio_overrides_card = QWidget()
-        layout = QVBoxLayout(self.ratio_overrides_card)
+    def _build_ratio_overrides_card(self, name: str, suffix: str) -> QWidget:
+        """Build the override rows for one ratio. The controls become attributes such as panResponse1x1."""
+        overrides_card = QWidget()
+        layout = QVBoxLayout(overrides_card)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(8)
 
-        title = QLabel("1:1 Ratio Overrides")
+        title = QLabel(f"{name} Ratio Overrides")
         title.setObjectName("cardTitle")
         layout.addWidget(title)
 
-        subtitle = QLabel("Optional settings used only when both 9:16 and 1:1 outputs are selected. Leave a checkbox off to reuse the regular value above.")
+        subtitle = QLabel("Optional settings used only when more than one output ratio is selected. Leave a checkbox off to reuse the regular value above.")
         subtitle.setObjectName("cardSubtitle")
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
@@ -597,50 +645,60 @@ class MainWindow(QMainWindow):
         grid.setContentsMargins(0, 8, 0, 0)
         layout.addWidget(body)
 
-        self.panDeadzoneWidth1x1Enabled, self.panDeadzoneWidth1x1 = self.make_override_double(0.0, 1.0, 2, 0.15)
-        self.panResponse1x1Enabled, self.panResponse1x1 = self.make_override_double(0.0, 1.0, 2, 0.95)
-        self.premiereMaxPixelError1x1Enabled, self.premiereMaxPixelError1x1 = self.make_override_spin(0, 1000, 20)
-        self.premiereEmaAlpha1x1Enabled, self.premiereEmaAlpha1x1 = self.make_override_double(0.0, 1.0, 3, 0.08)
-        self.minShotDurationSec1x1Enabled, self.minShotDurationSec1x1 = self.make_override_double(0.0, 999999.0, 2, 1.5)
-        self.panDeadzoneWidth1x1Enabled.setChecked(True)
+        panDeadzoneWidthEnabled, panDeadzoneWidth = self.make_override_double(0.0, 1.0, 2, 0.15)
+        panResponseEnabled, panResponse = self.make_override_double(0.0, 1.0, 2, 0.95)
+        premiereMaxPixelErrorEnabled, premiereMaxPixelError = self.make_override_spin(0, 1000, 20)
+        premiereEmaAlphaEnabled, premiereEmaAlpha = self.make_override_double(0.0, 1.0, 3, 0.08)
+        minShotDurationSecEnabled, minShotDurationSec = self.make_override_double(0.0, 999999.0, 2, 1.5)
+        panDeadzoneWidthEnabled.setChecked(True)
+
+        for param, checkbox, box in (
+            ("panDeadzoneWidth", panDeadzoneWidthEnabled, panDeadzoneWidth),
+            ("panResponse", panResponseEnabled, panResponse),
+            ("premiereMaxPixelError", premiereMaxPixelErrorEnabled, premiereMaxPixelError),
+            ("premiereEmaAlpha", premiereEmaAlphaEnabled, premiereEmaAlpha),
+            ("minShotDurationSec", minShotDurationSecEnabled, minShotDurationSec),
+        ):
+            setattr(self, f"{param}{suffix}Enabled", checkbox)
+            setattr(self, f"{param}{suffix}", box)
 
         self.add_row(
             grid,
             0,
-            "Pan Deadzone Width 1:1",
-            self.override_row(self.panDeadzoneWidth1x1Enabled, self.panDeadzoneWidth1x1),
-            "Custom 1:1 dead-zone width. Disabled means reuse the regular value."
+            f"Pan Deadzone Width {name}",
+            self.override_row(panDeadzoneWidthEnabled, panDeadzoneWidth),
+            f"Custom {name} dead-zone width. Disabled means reuse the regular value."
         )
         self.add_row(
             grid,
             1,
-            "Pan Response 1:1",
-            self.override_row(self.panResponse1x1Enabled, self.panResponse1x1),
-            "Custom 1:1 camera response. Disabled means reuse the regular value."
+            f"Pan Response {name}",
+            self.override_row(panResponseEnabled, panResponse),
+            f"Custom {name} camera response. Disabled means reuse the regular value."
         )
         self.add_row(
             grid,
             2,
-            "Premiere Max Pixel Error 1:1",
-            self.override_row(self.premiereMaxPixelError1x1Enabled, self.premiereMaxPixelError1x1),
-            "Custom 1:1 Premiere keyframe error limit. Disabled means reuse the regular value."
+            f"Premiere Max Pixel Error {name}",
+            self.override_row(premiereMaxPixelErrorEnabled, premiereMaxPixelError),
+            f"Custom {name} Premiere keyframe error limit. Disabled means reuse the regular value."
         )
         self.add_row(
             grid,
             3,
-            "Premiere EMA Alpha 1:1",
-            self.override_row(self.premiereEmaAlpha1x1Enabled, self.premiereEmaAlpha1x1),
-            "Custom 1:1 Premiere smoothing alpha. Disabled means reuse the regular value."
+            f"Premiere EMA Alpha {name}",
+            self.override_row(premiereEmaAlphaEnabled, premiereEmaAlpha),
+            f"Custom {name} Premiere smoothing alpha. Disabled means reuse the regular value."
         )
         self.add_row(
             grid,
             4,
-            "Min Shot Duration 1:1",
-            self.override_row(self.minShotDurationSec1x1Enabled, self.minShotDurationSec1x1),
-            "Custom 1:1 minimum shot duration. Disabled means reuse the regular value."
+            f"Min Shot Duration {name}",
+            self.override_row(minShotDurationSecEnabled, minShotDurationSec),
+            f"Custom {name} minimum shot duration. Disabled means reuse the regular value."
         )
-        self.ratio_overrides_card.setVisible(False)
-        return self.ratio_overrides_card
+        overrides_card.setVisible(False)
+        return overrides_card
 
     def _build_footer(self) -> QWidget:
         footer = QFrame()
@@ -775,45 +833,47 @@ class MainWindow(QMainWindow):
         layout.addWidget(value_widget, 1)
         return row
 
-    def get_override_value(self, checkbox: QCheckBox, value_widget: QWidget):
-        if self.get_selected_ratio() != "both" or not checkbox.isChecked():
+    def get_override_value(self, ratio_checkbox: QCheckBox, checkbox: QCheckBox, value_widget: QWidget):
+        several_ratios = len(ratio_names(self.get_selected_ratio())) > 1
+        if not several_ratios or not ratio_checkbox.isChecked() or not checkbox.isChecked():
             return None
         return value_widget.value()
 
     def get_selected_ratio(self) -> str | None:
-        ratio_9_16 = self.ratio_9_16.isChecked()
-        ratio_1_1 = self.ratio_1_1.isChecked()
+        checkboxes = {"9:16": self.ratio_9_16, "1:1": self.ratio_1_1, "4:5": self.ratio_4_5}
+        return ratio_setting([name for name, checkbox in checkboxes.items() if checkbox.isChecked()])
 
-        if ratio_9_16 and ratio_1_1:
-            return "both"
-        elif ratio_9_16:
-            return "9:16"
-        elif ratio_1_1:
-            return "1:1"
-        else:
-            return None
+    def get_scene_faces_args(self) -> dict:
+        controls = {
+            "9:16": ("", self.sceneFaces9x16, self.sceneFaceMaxDistance9x16, self.sceneFaceOutsideMaxDistance9x16),
+            "1:1": ("1x1", self.sceneFaces1x1, self.sceneFaceMaxDistance1x1Ui, self.sceneFaceOutsideMaxDistance1x1Ui),
+            "4:5": ("4x5", self.sceneFaces4x5, self.sceneFaceMaxDistance4x5Ui, self.sceneFaceOutsideMaxDistance4x5Ui),
+        }
+        selected = ratio_names(self.get_selected_ratio())
+        enabled = [name for name in selected if controls[name][1].isChecked()]
+        scene_faces_args = {
+            "sceneFaces": bool(enabled),
+            "sceneFaceMaxDistance1x1": None,
+            "sceneFaceOutsideMaxDistance1x1": None,
+            "sceneFaceMaxDistance4x5": None,
+            "sceneFaceOutsideMaxDistance4x5": None,
+        }
 
-    def get_scene_faces_args(self) -> tuple[bool, float, float | None, float, float | None]:
-        selected_ratio = self.get_selected_ratio()
-        scene_faces_9_16 = self.ratio_9_16.isChecked() and self.sceneFaces9x16.isChecked()
-        scene_faces_1_1 = self.ratio_1_1.isChecked() and self.sceneFaces1x1.isChecked()
+        # A single ratio uses its own distances as the regular values.
+        regular = selected[0] if len(selected) == 1 else "9:16"
+        _, _, max_distance, outside_max_distance = controls[regular]
+        scene_faces_args["sceneFaceMaxDistance"] = max_distance.value()
+        scene_faces_args["sceneFaceOutsideMaxDistance"] = outside_max_distance.value()
 
-        if selected_ratio == "9:16":
-            return scene_faces_9_16, self.sceneFaceMaxDistance9x16.value(), None, self.sceneFaceOutsideMaxDistance9x16.value(), None
+        # sceneFaces covers the whole run, so a distance of 0 turns it off for one ratio.
+        if len(selected) > 1 and enabled:
+            for name in selected:
+                suffix, _, max_distance, outside_max_distance = controls[name]
+                scene_faces_args[f"sceneFaceMaxDistance{suffix}"] = max_distance.value() if name in enabled else 0
+                scene_faces_args[f"sceneFaceOutsideMaxDistance{suffix}"] = outside_max_distance.value() if name in enabled else 0
 
-        if selected_ratio == "1:1":
-            return scene_faces_1_1, self.sceneFaceMaxDistance1x1Ui.value(), None, self.sceneFaceOutsideMaxDistance1x1Ui.value(), None
+        return scene_faces_args
 
-        if selected_ratio == "both":
-            if scene_faces_9_16 and scene_faces_1_1:
-                return True, self.sceneFaceMaxDistance9x16.value(), self.sceneFaceMaxDistance1x1Ui.value(), self.sceneFaceOutsideMaxDistance9x16.value(), self.sceneFaceOutsideMaxDistance1x1Ui.value()
-            if scene_faces_9_16:
-                return True, self.sceneFaceMaxDistance9x16.value(), 0, self.sceneFaceOutsideMaxDistance9x16.value(), 0
-            if scene_faces_1_1:
-                return True, 0, self.sceneFaceMaxDistance1x1Ui.value(), 0, self.sceneFaceOutsideMaxDistance1x1Ui.value()
-
-        return False, self.sceneFaceMaxDistance9x16.value(), None, self.sceneFaceOutsideMaxDistance9x16.value(), None
-    
     def shorten_path(self, path: str, max_len: int = None) -> str:
         if not path:
             return "None"
@@ -871,6 +931,16 @@ class MainWindow(QMainWindow):
             "premiereEmaAlpha1x1",
             "minShotDurationSec1x1Enabled",
             "minShotDurationSec1x1",
+            "panDeadzoneWidth4x5Enabled",
+            "panDeadzoneWidth4x5",
+            "panResponse4x5Enabled",
+            "panResponse4x5",
+            "premiereMaxPixelError4x5Enabled",
+            "premiereMaxPixelError4x5",
+            "premiereEmaAlpha4x5Enabled",
+            "premiereEmaAlpha4x5",
+            "minShotDurationSec4x5Enabled",
+            "minShotDurationSec4x5",
         ]
         if not all(hasattr(self, attr) for attr in required_attrs):
             return
@@ -881,6 +951,11 @@ class MainWindow(QMainWindow):
             (self.premiereMaxPixelError1x1Enabled, self.premiereMaxPixelError1x1),
             (self.premiereEmaAlpha1x1Enabled, self.premiereEmaAlpha1x1),
             (self.minShotDurationSec1x1Enabled, self.minShotDurationSec1x1),
+            (self.panDeadzoneWidth4x5Enabled, self.panDeadzoneWidth4x5),
+            (self.panResponse4x5Enabled, self.panResponse4x5),
+            (self.premiereMaxPixelError4x5Enabled, self.premiereMaxPixelError4x5),
+            (self.premiereEmaAlpha4x5Enabled, self.premiereEmaAlpha4x5),
+            (self.minShotDurationSec4x5Enabled, self.minShotDurationSec4x5),
         ]
 
         for checkbox, value_widget in controls:
@@ -889,22 +964,27 @@ class MainWindow(QMainWindow):
     def on_scene_faces_changed(self):
         ratio_9_16_enabled = self.ratio_9_16.isChecked()
         ratio_1_1_enabled = self.ratio_1_1.isChecked()
+        ratio_4_5_enabled = self.ratio_4_5.isChecked()
 
         self.sceneFaces9x16.setEnabled(ratio_9_16_enabled)
         self.sceneFaces1x1.setEnabled(ratio_1_1_enabled)
+        self.sceneFaces4x5.setEnabled(ratio_4_5_enabled)
         self.sceneFaceMaxDistance9x16.setEnabled(ratio_9_16_enabled and self.sceneFaces9x16.isChecked())
         self.sceneFaceMaxDistance1x1Ui.setEnabled(ratio_1_1_enabled and self.sceneFaces1x1.isChecked())
+        self.sceneFaceMaxDistance4x5Ui.setEnabled(ratio_4_5_enabled and self.sceneFaces4x5.isChecked())
         self.sceneFaceOutsideMaxDistance9x16.setEnabled(ratio_9_16_enabled and self.sceneFaces9x16.isChecked())
         self.sceneFaceOutsideMaxDistance1x1Ui.setEnabled(ratio_1_1_enabled and self.sceneFaces1x1.isChecked())
+        self.sceneFaceOutsideMaxDistance4x5Ui.setEnabled(ratio_4_5_enabled and self.sceneFaces4x5.isChecked())
 
         self.update_override_states()
 
     def on_ratio_changed(self):
-        selected_ratio = self.get_selected_ratio()
-        show_overrides = selected_ratio == "both" and self.advanced_toggle.isChecked()
+        several_ratios = len(ratio_names(self.get_selected_ratio())) > 1
+        show_overrides = several_ratios and self.advanced_toggle.isChecked()
 
-        if hasattr(self, "ratio_overrides_card"):
-            self.ratio_overrides_card.setVisible(show_overrides)
+        if hasattr(self, "overrides_card_4x5"):
+            self.overrides_card_1x1.setVisible(show_overrides and self.ratio_1_1.isChecked())
+            self.overrides_card_4x5.setVisible(show_overrides and self.ratio_4_5.isChecked())
 
         self.update_override_states()
         self.on_scene_faces_changed()
@@ -956,10 +1036,13 @@ class MainWindow(QMainWindow):
             self.debug,
             self.ratio_9_16,
             self.ratio_1_1,
+            self.ratio_4_5,
             self.sceneFaces,
             self.sceneFaces1x1,
+            self.sceneFaces4x5,
             self.sceneFaceMaxDistance9x16,
             self.sceneFaceMaxDistance1x1Ui,
+            self.sceneFaceMaxDistance4x5Ui,
             self.sceneFaceOutsideMaxDistance9x16,
             self.sceneFaceOutsideMaxDistance1x1Ui,
             self.panDeadzoneWidth1x1Enabled,
@@ -972,6 +1055,17 @@ class MainWindow(QMainWindow):
             self.premiereEmaAlpha1x1,
             self.minShotDurationSec1x1Enabled,
             self.minShotDurationSec1x1,
+            self.sceneFaceOutsideMaxDistance4x5Ui,
+            self.panDeadzoneWidth4x5Enabled,
+            self.panDeadzoneWidth4x5,
+            self.panResponse4x5Enabled,
+            self.panResponse4x5,
+            self.premiereMaxPixelError4x5Enabled,
+            self.premiereMaxPixelError4x5,
+            self.premiereEmaAlpha4x5Enabled,
+            self.premiereEmaAlpha4x5,
+            self.minShotDurationSec4x5Enabled,
+            self.minShotDurationSec4x5,
         ]
 
         for widget in widgets:
@@ -982,8 +1076,10 @@ class MainWindow(QMainWindow):
             self.progress.setRange(0, 0)
             self.sceneFaceMaxDistance.setEnabled(False)
             self.sceneFaceMaxDistance1x1Ui.setEnabled(False)
+            self.sceneFaceMaxDistance4x5Ui.setEnabled(False)
             self.sceneFaceOutsideMaxDistance9x16.setEnabled(False)
             self.sceneFaceOutsideMaxDistance1x1Ui.setEnabled(False)
+            self.sceneFaceOutsideMaxDistance4x5Ui.setEnabled(False)
             self.browseInputVideoBtn.setEnabled(False)
             self.inputVideoName.setEnabled(False)
         else:
@@ -1153,6 +1249,9 @@ class MainWindow(QMainWindow):
             "sceneFaces1x1": self.sceneFaces1x1.isChecked(),
             "sceneFaceMaxDistance1x1Ui": self.sceneFaceMaxDistance1x1Ui.value(),
             "sceneFaceOutsideMaxDistance1x1Ui": self.sceneFaceOutsideMaxDistance1x1Ui.value(),
+            "sceneFaces4x5": self.sceneFaces4x5.isChecked(),
+            "sceneFaceMaxDistance4x5Ui": self.sceneFaceMaxDistance4x5Ui.value(),
+            "sceneFaceOutsideMaxDistance4x5Ui": self.sceneFaceOutsideMaxDistance4x5Ui.value(),
 
             "panDeadzoneWidth1x1Enabled": self.panDeadzoneWidth1x1Enabled.isChecked(),
             "panDeadzoneWidth1x1": self.panDeadzoneWidth1x1.value(),
@@ -1164,6 +1263,16 @@ class MainWindow(QMainWindow):
             "premiereEmaAlpha1x1": self.premiereEmaAlpha1x1.value(),
             "minShotDurationSec1x1Enabled": self.minShotDurationSec1x1Enabled.isChecked(),
             "minShotDurationSec1x1": self.minShotDurationSec1x1.value(),
+            "panDeadzoneWidth4x5Enabled": self.panDeadzoneWidth4x5Enabled.isChecked(),
+            "panDeadzoneWidth4x5": self.panDeadzoneWidth4x5.value(),
+            "panResponse4x5Enabled": self.panResponse4x5Enabled.isChecked(),
+            "panResponse4x5": self.panResponse4x5.value(),
+            "premiereMaxPixelError4x5Enabled": self.premiereMaxPixelError4x5Enabled.isChecked(),
+            "premiereMaxPixelError4x5": self.premiereMaxPixelError4x5.value(),
+            "premiereEmaAlpha4x5Enabled": self.premiereEmaAlpha4x5Enabled.isChecked(),
+            "premiereEmaAlpha4x5": self.premiereEmaAlpha4x5.value(),
+            "minShotDurationSec4x5Enabled": self.minShotDurationSec4x5Enabled.isChecked(),
+            "minShotDurationSec4x5": self.minShotDurationSec4x5.value(),
         }
     
     def set_all_params(self, data):
@@ -1209,10 +1318,11 @@ class MainWindow(QMainWindow):
 
         self.blurCheck.setChecked(data.get("blurCheck", DEFAULT_PARAMS["blurCheck"]))
         self.debug.setChecked(data.get("debug", DEFAULT_PARAMS["debug"]))
-        ratio = data.get("ratio", DEFAULT_PARAMS["ratio"])
+        ratios = ratio_names(data.get("ratio", DEFAULT_PARAMS["ratio"]))
 
-        self.ratio_9_16.setChecked(ratio in ("9:16", "both"))
-        self.ratio_1_1.setChecked(ratio in ("1:1", "both"))
+        self.ratio_9_16.setChecked("9:16" in ratios)
+        self.ratio_1_1.setChecked("1:1" in ratios)
+        self.ratio_4_5.setChecked("4:5" in ratios)
         legacy_scene_faces = data.get("sceneFaces", DEFAULT_PARAMS["sceneFaces9x16"])
         legacy_scene_face_distance = data.get("sceneFaceMaxDistance", DEFAULT_PARAMS["sceneFaceMaxDistance9x16"])
         legacy_1x1_distance = data.get("sceneFaceMaxDistance1x1", legacy_scene_face_distance)
@@ -1224,6 +1334,9 @@ class MainWindow(QMainWindow):
         self.sceneFaces1x1.setChecked(data.get("sceneFaces1x1", data.get("sceneFace1x1", DEFAULT_PARAMS["sceneFaces1x1"])))
         self.sceneFaceMaxDistance1x1Ui.setValue(data.get("sceneFaceMaxDistance1x1Ui", legacy_1x1_distance))
         self.sceneFaceOutsideMaxDistance1x1Ui.setValue(data.get("sceneFaceOutsideMaxDistance1x1Ui", legacy_1x1_outside_distance))
+        self.sceneFaces4x5.setChecked(data.get("sceneFaces4x5", DEFAULT_PARAMS["sceneFaces4x5"]))
+        self.sceneFaceMaxDistance4x5Ui.setValue(data.get("sceneFaceMaxDistance4x5Ui", DEFAULT_PARAMS["sceneFaceMaxDistance4x5Ui"]))
+        self.sceneFaceOutsideMaxDistance4x5Ui.setValue(data.get("sceneFaceOutsideMaxDistance4x5Ui", DEFAULT_PARAMS["sceneFaceOutsideMaxDistance4x5Ui"]))
 
         self.panDeadzoneWidth1x1Enabled.setChecked(data.get("panDeadzoneWidth1x1Enabled", DEFAULT_PARAMS["panDeadzoneWidth1x1Enabled"]))
         self.panDeadzoneWidth1x1.setValue(data.get("panDeadzoneWidth1x1", DEFAULT_PARAMS["panDeadzoneWidth1x1"]))
@@ -1235,6 +1348,16 @@ class MainWindow(QMainWindow):
         self.premiereEmaAlpha1x1.setValue(data.get("premiereEmaAlpha1x1", DEFAULT_PARAMS["premiereEmaAlpha1x1"]))
         self.minShotDurationSec1x1Enabled.setChecked(data.get("minShotDurationSec1x1Enabled", DEFAULT_PARAMS["minShotDurationSec1x1Enabled"]))
         self.minShotDurationSec1x1.setValue(data.get("minShotDurationSec1x1", DEFAULT_PARAMS["minShotDurationSec1x1"]))
+        self.panDeadzoneWidth4x5Enabled.setChecked(data.get("panDeadzoneWidth4x5Enabled", DEFAULT_PARAMS["panDeadzoneWidth4x5Enabled"]))
+        self.panDeadzoneWidth4x5.setValue(data.get("panDeadzoneWidth4x5", DEFAULT_PARAMS["panDeadzoneWidth4x5"]))
+        self.panResponse4x5Enabled.setChecked(data.get("panResponse4x5Enabled", DEFAULT_PARAMS["panResponse4x5Enabled"]))
+        self.panResponse4x5.setValue(data.get("panResponse4x5", DEFAULT_PARAMS["panResponse4x5"]))
+        self.premiereMaxPixelError4x5Enabled.setChecked(data.get("premiereMaxPixelError4x5Enabled", DEFAULT_PARAMS["premiereMaxPixelError4x5Enabled"]))
+        self.premiereMaxPixelError4x5.setValue(data.get("premiereMaxPixelError4x5", DEFAULT_PARAMS["premiereMaxPixelError4x5"]))
+        self.premiereEmaAlpha4x5Enabled.setChecked(data.get("premiereEmaAlpha4x5Enabled", DEFAULT_PARAMS["premiereEmaAlpha4x5Enabled"]))
+        self.premiereEmaAlpha4x5.setValue(data.get("premiereEmaAlpha4x5", DEFAULT_PARAMS["premiereEmaAlpha4x5"]))
+        self.minShotDurationSec4x5Enabled.setChecked(data.get("minShotDurationSec4x5Enabled", DEFAULT_PARAMS["minShotDurationSec4x5Enabled"]))
+        self.minShotDurationSec4x5.setValue(data.get("minShotDurationSec4x5", DEFAULT_PARAMS["minShotDurationSec4x5"]))
         self.on_ratio_changed()
         self.on_scene_faces_changed()
 
@@ -1275,14 +1398,19 @@ class MainWindow(QMainWindow):
 
         self.debug.setChecked(DEFAULT_PARAMS["debug"])
         self.blurCheck.setChecked(DEFAULT_PARAMS["blurCheck"])
-        self.ratio_9_16.setChecked(DEFAULT_PARAMS["ratio"] in ("9:16", "both"))
-        self.ratio_1_1.setChecked(DEFAULT_PARAMS["ratio"] in ("1:1", "both"))
+        default_ratios = ratio_names(DEFAULT_PARAMS["ratio"])
+        self.ratio_9_16.setChecked("9:16" in default_ratios)
+        self.ratio_1_1.setChecked("1:1" in default_ratios)
+        self.ratio_4_5.setChecked("4:5" in default_ratios)
         self.sceneFaces9x16.setChecked(DEFAULT_PARAMS["sceneFaces9x16"])
         self.sceneFaceMaxDistance9x16.setValue(DEFAULT_PARAMS["sceneFaceMaxDistance9x16"])
         self.sceneFaceOutsideMaxDistance9x16.setValue(DEFAULT_PARAMS["sceneFaceOutsideMaxDistance9x16"])
         self.sceneFaces1x1.setChecked(DEFAULT_PARAMS["sceneFaces1x1"])
         self.sceneFaceMaxDistance1x1Ui.setValue(DEFAULT_PARAMS["sceneFaceMaxDistance1x1Ui"])
         self.sceneFaceOutsideMaxDistance1x1Ui.setValue(DEFAULT_PARAMS["sceneFaceOutsideMaxDistance1x1Ui"])
+        self.sceneFaces4x5.setChecked(DEFAULT_PARAMS["sceneFaces4x5"])
+        self.sceneFaceMaxDistance4x5Ui.setValue(DEFAULT_PARAMS["sceneFaceMaxDistance4x5Ui"])
+        self.sceneFaceOutsideMaxDistance4x5Ui.setValue(DEFAULT_PARAMS["sceneFaceOutsideMaxDistance4x5Ui"])
 
         self.panDeadzoneWidth1x1Enabled.setChecked(DEFAULT_PARAMS["panDeadzoneWidth1x1Enabled"])
         self.panDeadzoneWidth1x1.setValue(DEFAULT_PARAMS["panDeadzoneWidth1x1"])
@@ -1294,6 +1422,16 @@ class MainWindow(QMainWindow):
         self.premiereEmaAlpha1x1.setValue(DEFAULT_PARAMS["premiereEmaAlpha1x1"])
         self.minShotDurationSec1x1Enabled.setChecked(DEFAULT_PARAMS["minShotDurationSec1x1Enabled"])
         self.minShotDurationSec1x1.setValue(DEFAULT_PARAMS["minShotDurationSec1x1"])
+        self.panDeadzoneWidth4x5Enabled.setChecked(DEFAULT_PARAMS["panDeadzoneWidth4x5Enabled"])
+        self.panDeadzoneWidth4x5.setValue(DEFAULT_PARAMS["panDeadzoneWidth4x5"])
+        self.panResponse4x5Enabled.setChecked(DEFAULT_PARAMS["panResponse4x5Enabled"])
+        self.panResponse4x5.setValue(DEFAULT_PARAMS["panResponse4x5"])
+        self.premiereMaxPixelError4x5Enabled.setChecked(DEFAULT_PARAMS["premiereMaxPixelError4x5Enabled"])
+        self.premiereMaxPixelError4x5.setValue(DEFAULT_PARAMS["premiereMaxPixelError4x5"])
+        self.premiereEmaAlpha4x5Enabled.setChecked(DEFAULT_PARAMS["premiereEmaAlpha4x5Enabled"])
+        self.premiereEmaAlpha4x5.setValue(DEFAULT_PARAMS["premiereEmaAlpha4x5"])
+        self.minShotDurationSec4x5Enabled.setChecked(DEFAULT_PARAMS["minShotDurationSec4x5Enabled"])
+        self.minShotDurationSec4x5.setValue(DEFAULT_PARAMS["minShotDurationSec4x5"])
         self.on_ratio_changed()
         self.on_scene_faces_changed()
 
@@ -1325,15 +1463,8 @@ class MainWindow(QMainWindow):
 
             selected_ratio = self.get_selected_ratio()
             if selected_ratio is None:
-                raise ValueError("Output Ratio is required. Choose 9:16, 1:1, or both.")
+                raise ValueError("Output Ratio is required. Choose 9:16, 1:1, 4:5, or several of them.")
 
-            (
-                scene_faces_enabled,
-                scene_face_max_distance,
-                scene_face_max_distance_1x1,
-                scene_face_outside_max_distance,
-                scene_face_outside_max_distance_1x1,
-            ) = self.get_scene_faces_args()
             input_videos = list(self.inputVideoPaths)
             if not input_videos:
                 raise ValueError("Input Video is required. Select one or more videos.")
@@ -1363,16 +1494,17 @@ class MainWindow(QMainWindow):
                 blurCheck=self.blurCheck.isChecked(),
                 debug=self.debug.isChecked(),
                 ratio=selected_ratio,
-                sceneFaces=scene_faces_enabled,
-                sceneFaceMaxDistance=scene_face_max_distance,
-                sceneFaceOutsideMaxDistance=scene_face_outside_max_distance,
-                panDeadzoneWidth1x1=self.get_override_value(self.panDeadzoneWidth1x1Enabled, self.panDeadzoneWidth1x1),
-                panResponse1x1=self.get_override_value(self.panResponse1x1Enabled, self.panResponse1x1),
-                premiereMaxPixelError1x1=self.get_override_value(self.premiereMaxPixelError1x1Enabled, self.premiereMaxPixelError1x1),
-                premiereEmaAlpha1x1=self.get_override_value(self.premiereEmaAlpha1x1Enabled, self.premiereEmaAlpha1x1),
-                minShotDurationSec1x1=self.get_override_value(self.minShotDurationSec1x1Enabled, self.minShotDurationSec1x1),
-                sceneFaceMaxDistance1x1=scene_face_max_distance_1x1,
-                sceneFaceOutsideMaxDistance1x1=scene_face_outside_max_distance_1x1,
+                **self.get_scene_faces_args(),
+                panDeadzoneWidth1x1=self.get_override_value(self.ratio_1_1, self.panDeadzoneWidth1x1Enabled, self.panDeadzoneWidth1x1),
+                panResponse1x1=self.get_override_value(self.ratio_1_1, self.panResponse1x1Enabled, self.panResponse1x1),
+                premiereMaxPixelError1x1=self.get_override_value(self.ratio_1_1, self.premiereMaxPixelError1x1Enabled, self.premiereMaxPixelError1x1),
+                premiereEmaAlpha1x1=self.get_override_value(self.ratio_1_1, self.premiereEmaAlpha1x1Enabled, self.premiereEmaAlpha1x1),
+                minShotDurationSec1x1=self.get_override_value(self.ratio_1_1, self.minShotDurationSec1x1Enabled, self.minShotDurationSec1x1),
+                panDeadzoneWidth4x5=self.get_override_value(self.ratio_4_5, self.panDeadzoneWidth4x5Enabled, self.panDeadzoneWidth4x5),
+                panResponse4x5=self.get_override_value(self.ratio_4_5, self.panResponse4x5Enabled, self.panResponse4x5),
+                premiereMaxPixelError4x5=self.get_override_value(self.ratio_4_5, self.premiereMaxPixelError4x5Enabled, self.premiereMaxPixelError4x5),
+                premiereEmaAlpha4x5=self.get_override_value(self.ratio_4_5, self.premiereEmaAlpha4x5Enabled, self.premiereEmaAlpha4x5),
+                minShotDurationSec4x5=self.get_override_value(self.ratio_4_5, self.minShotDurationSec4x5Enabled, self.minShotDurationSec4x5),
             )
 
             batch_id = self.batchId.text().strip() or None
