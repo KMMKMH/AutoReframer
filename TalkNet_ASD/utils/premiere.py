@@ -6,12 +6,18 @@ def file_url(p): return os.path.abspath(p).replace("\\","/")
 def ntsc_flag(fps): return "TRUE" if abs(fps - round(fps)) > 1e-6 else "FALSE"
 def tb_for_fps(fps): return int(round(fps))
 
+def run_ffprobe(ffprobe, path, stream, entries):
+    # Pass a list, not a shell string, so spaces and special characters in either path are safe.
+    command = [ffprobe, "-v", "error", "-select_streams", stream, "-show_entries", f"stream={entries}", "-of", "json", path]
+    # Keep a console window from flashing up in the packaged Windows app.
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    result = subprocess.run(command, check=True, capture_output=True, creationflags=flags)
+    return json.loads(result.stdout.decode("utf-8"))["streams"][0]
+
 def probe_media(path, fps, ffprobe, frames):
     meta = {"width": None, "height": None, "fps": fps, "duration_frames": frames, "samplerate": 48000, "channels": 2}
     try:
-        vcmd = f'{ffprobe} -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,duration -of json "{path}"'
-        v = json.loads(subprocess.check_output(vcmd, shell=True).decode("utf-8"))
-        s = v["streams"][0]
+        s = run_ffprobe(ffprobe, path, "v:0", "width,height,r_frame_rate,duration")
         meta["width"], meta["height"] = int(s["width"]), int(s["height"])
         fr = s.get("r_frame_rate", "30/1")
         fr = s.get("avg_frame_rate") or s.get("r_frame_rate")
@@ -19,12 +25,13 @@ def probe_media(path, fps, ffprobe, frames):
           fps = float(Fraction(fr))
           if fps > 0:
             meta["fps"] = fps
-    except Exception:
-        pass
+    except Exception as exc:
+        # The XML cannot be built without the frame size, so report the real cause here.
+        if meta["width"] is None or meta["height"] is None:
+            stderr = (getattr(exc, "stderr", None) or b"").decode("utf-8", "replace").strip()
+            raise RuntimeError(f"ffprobe could not read the video size of {path}: {stderr or exc}") from exc
     try:
-        acmd = f'{ffprobe} -v error -select_streams a:0 -show_entries stream=sample_rate,channels -of json "{path}"'
-        a = json.loads(subprocess.check_output(acmd, shell=True).decode("utf-8"))
-        s = a["streams"][0]
+        s = run_ffprobe(ffprobe, path, "a:0", "sample_rate,channels")
         meta["samplerate"] = int(s.get("sample_rate", 48000))
         meta["channels"] = int(s.get("channels", 2))
     except Exception:
