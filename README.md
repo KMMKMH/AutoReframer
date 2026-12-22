@@ -139,7 +139,7 @@ python -m TalkNet_ASD.batchRunAR
 ```
 
 - Processes all videos in the directory specified by the `--inputDir` flag (default: `inputs/`)
-- Supports the same processing, ratio, and 1:1 override arguments as single-video CLI runs, applied to every video in the batch.
+- Supports the same processing, ratio, and 1:1 and 4:5 override arguments as single-video CLI runs, applied to every video in the batch.
 - Creates timestamped batch folders to group all outputs from a single batch run (can be changed by passing `--batchId`)
 - Output will be saved to the batch folder in the directory specified by the `--outputDir` flag (default: `outputs/`)
 
@@ -165,7 +165,7 @@ python -m TalkNet_ASD.talkNetAR --help
 - `--durationSec` - Duration to process in seconds (default: 0 = entire video)
 - `--fps` - Frames per second for processing (default: 25)
 - `--minShotDurationSec` - Minimum shot length in seconds; shorter shots are ignored/merged (default: 1.5)
-- `--ratio` - Output aspect ratio: `9:16`, `1:1`, or `both` (default: `both`)
+- `--ratio` - Output aspect ratio: `9:16`, `1:1` or `4:5`. For several, pass a comma-separated list such as `9:16,4:5` (default: `9:16,1:1,4:5`)
 
 #### Face Detection & Tracking
 - `--faceDetDownscale` - Downscale factor before detection, 0.6 = faster but less accurate (default: 0.6)
@@ -190,7 +190,7 @@ python -m TalkNet_ASD.talkNetAR --help
 - `--torchGpuMemoryFraction` - Target fraction of total GPU memory reserved for PyTorch; use 0 to disable the cap (default: 0.85)
 
 #### Features and Debugging
-- `--sceneFaces` / `--no-sceneFaces` - Fit all or most faces of a scene in the crop. If neither is passed, it is on for 1:1 and off for 9:16; passing a scene-face distance below also turns it on for 9:16
+- `--sceneFaces` / `--no-sceneFaces` - Fit all or most faces of a scene in the crop. If neither is passed, it is on for 1:1 and 4:5 and off for 9:16; passing a scene-face distance below also turns it on for 9:16
 - `--sceneFaceMaxDistance` - Maximum face-group spread to try fitting in the crop, as a crop width ratio (default: 1.0)
 - `--sceneFaceOutsideMaxDistance` - Maximum center spread for outside scene faces that spoke in the scene, as a crop width ratio (default: 1.0)
 - `--debug` - Enable debug output mode
@@ -198,7 +198,7 @@ python -m TalkNet_ASD.talkNetAR --help
 
 #### 1:1 Ratio Overrides
 
-Used when both ratios are processed. If not set, the 1:1 ratio output will use the same values used to process the 9:16 ratio output, except `--panDeadzoneWidth1x1`, which defaults to 0.15 as in the app.
+Used when more than one ratio is processed. If not set, the 1:1 ratio output will use the same values used to process the 9:16 ratio output, except `--panDeadzoneWidth1x1`, which defaults to 0.15 as in the app.
 
 - `--premiereMaxPixelError1x1` - An override of the parameter `--premiereMaxPixelError` for the 1:1 ratio output
 - `--premiereEmaAlpha1x1` - An override of the parameter `--premiereEmaAlpha` for the 1:1 ratio output
@@ -207,6 +207,18 @@ Used when both ratios are processed. If not set, the 1:1 ratio output will use t
 - `--minShotDurationSec1x1` - An override of the parameter `--minShotDurationSec` for the 1:1 ratio output
 - `--sceneFaceMaxDistance1x1` - An override of the parameter `--sceneFaceMaxDistance` for the 1:1 ratio output
 - `--sceneFaceOutsideMaxDistance1x1` - An override of the parameter `--sceneFaceOutsideMaxDistance` for the 1:1 ratio output
+
+#### 4:5 Ratio Overrides
+
+Used when more than one ratio is processed. If not set, the 4:5 ratio output will use the same values used to process the 9:16 ratio output, except `--panDeadzoneWidth4x5`, which defaults to 0.15 as in the app.
+
+- `--premiereMaxPixelError4x5` - An override of the parameter `--premiereMaxPixelError` for the 4:5 ratio output
+- `--premiereEmaAlpha4x5` - An override of the parameter `--premiereEmaAlpha` for the 4:5 ratio output
+- `--panResponse4x5` - An override of the parameter `--panResponse` for the 4:5 ratio output
+- `--panDeadzoneWidth4x5` - An override of the parameter `--panDeadzoneWidth` for the 4:5 ratio output (default: 0.15)
+- `--minShotDurationSec4x5` - An override of the parameter `--minShotDurationSec` for the 4:5 ratio output
+- `--sceneFaceMaxDistance4x5` - An override of the parameter `--sceneFaceMaxDistance` for the 4:5 ratio output
+- `--sceneFaceOutsideMaxDistance4x5` - An override of the parameter `--sceneFaceOutsideMaxDistance` for the 4:5 ratio output
 
 #### Other
 - `--talknetModelPath` - Path to TalkNet model (default: `TalkNet_ASD/checkpoint/pretrain_TalkSet.model`)
@@ -218,11 +230,12 @@ Used when both ratios are processed. If not set, the 1:1 ratio output will use t
 - Input/output: `--inputDir`, `--outputDir`, `--batchId`, `--talknetModelPath`, `--ffmpegPath`
 - Video/reframing: `--ratio`, `--fps`, `--startSec`, `--durationSec`, `--minShotDurationSec`, `--panDeadzoneWidth`, `--panResponse`, `--premiereMaxPixelError`, `--premiereEmaAlpha`
 - 1:1 overrides: `--premiereMaxPixelError1x1`, `--premiereEmaAlpha1x1`, `--panResponse1x1`, `--panDeadzoneWidth1x1`, `--minShotDurationSec1x1`, `--sceneFaceMaxDistance1x1`, `--sceneFaceOutsideMaxDistance1x1`
+- 4:5 overrides: `--premiereMaxPixelError4x5`, `--premiereEmaAlpha4x5`, `--panResponse4x5`, `--panDeadzoneWidth4x5`, `--minShotDurationSec4x5`, `--sceneFaceMaxDistance4x5`, `--sceneFaceOutsideMaxDistance4x5`
 - Face tracking: `--faceDetDownscale`, `--minFaceSizePx`, `--faceCropScale`, `--minTrackFrames`, `--maxMissedDetSec`, `--minAvgFaceSizeRatio`, `--faceEmbeddingSimThreshold`
 - Resource controls: `--numWorkers`, `--resourceMode`, `--minFreeRamGb`, `--useGpuFaceDetection` / `--no-useGpuFaceDetection`, `--torchGpuMemoryFraction`
 - Features: `--sceneFaces` / `--no-sceneFaces`, `--sceneFaceMaxDistance`, `--sceneFaceOutsideMaxDistance`, `--blurCheck`, `--debug`
 
-CLI batch defaults are mostly pass-through defaults to `talkNetAR`; current explicit batch defaults are `--inputDir inputs`, `--outputDir outputs`, `--ratio both`, `--numWorkers 6`, `--resourceMode balanced`, `--minFreeRamGb 2.0`, and GPU face detection enabled.
+CLI batch defaults are mostly pass-through defaults to `talkNetAR`; current explicit batch defaults are `--inputDir inputs`, `--outputDir outputs`, `--ratio 9:16,1:1,4:5`, `--numWorkers 6`, `--resourceMode balanced`, `--minFreeRamGb 2.0`, and GPU face detection enabled.
 
 ## Example Usage
 
@@ -273,8 +286,9 @@ The app stores its settings in `%USERPROFILE%\TalkNetUI\params.json` and exposes
 - Reframing: pan deadzone width 0.125, pan response 0.95, face crop scale 0.4, Premiere max pixel error 20, Premiere EMA alpha 0.08
 - Face detection/tracking: face detection downscale 0.6, minimum face size 1 px, minimum average face size ratio 0.65, face embedding similarity threshold 0.35, minimum track frames 3, maximum missed detection 5.0 sec
 - Resource controls: workers 6, resource mode `balanced`, minimum free RAM 2.0 GB, GPU face detection enabled, PyTorch GPU memory fraction 0.85
-- Output ratios: default is `both`; 9:16 scene faces off by default, 1:1 scene faces on by default; both scene face distances default to 1.0
+- Output ratios: 9:16, 1:1 and 4:5 are all on by default, and a saved `ratio` that is not a valid comma-separated list goes back to that default; 9:16 scene faces off by default, 1:1 and 4:5 scene faces on by default; all scene face distances default to 1.0
 - 1:1 overrides: pan deadzone override enabled at 0.15 by default; pan response, Premiere max pixel error, Premiere EMA alpha, and minimum shot duration overrides are available but disabled by default
+- 4:5 overrides: same options and defaults as the 1:1 overrides
 - Diagnostics: blur check disabled, debug disabled
 
 The CLI uses the same processing defaults as the app, but it does not read `params.json`, so settings changed in the app must also be passed to the CLI.

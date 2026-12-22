@@ -16,6 +16,7 @@ from scenedetect.stats_manager import StatsManager
 from scenedetect.detectors import ContentDetector
 
 from TalkNet_ASD.utils.CPBD import FocusGate
+from TalkNet_ASD.utils.ratios import OVERRIDE_SUFFIXES, RATIOS, ratio_names
 from TalkNet_ASD.utils.premiere import compute_premiere_offsets_error_bounded, compute_premiere_scenes, pixel_to_premiere_horiz
 from TalkNet_ASD.talkNet import talkNet
 
@@ -171,23 +172,24 @@ def get_video_w_h(flist):
 def apply_scene_face_defaults(args):
     """
     Fill in the scene-face options that were not given on the command line, using the app's defaults:
-    fit faces in the 1:1 crop, but not in the 9:16 crop.
+    fit faces in the 1:1 and 4:5 crops, but not in the 9:16 crop.
     """
+    names = ratio_names(args.ratio)
     by_ratio = args.sceneFaces is None
     distance_given = args.sceneFaceMaxDistance is not None or args.sceneFaceOutsideMaxDistance is not None
 
     if by_ratio:
-        args.sceneFaces = args.ratio != "9:16" or distance_given
+        args.sceneFaces = names != ["9:16"] or distance_given
 
-    # sceneFaces covers the whole run, so with both ratios a distance of 0 turns it off for 9:16 only.
-    only_1x1 = by_ratio and args.ratio == "both" and not distance_given
-    if only_1x1:
-        if args.sceneFaceMaxDistance1x1 is None:
-            args.sceneFaceMaxDistance1x1 = 1.0
-        if args.sceneFaceOutsideMaxDistance1x1 is None:
-            args.sceneFaceOutsideMaxDistance1x1 = 1.0
+    # sceneFaces covers the whole run, so with several ratios a distance of 0 turns it off for 9:16 only.
+    skip_9x16 = by_ratio and "9:16" in names and len(names) > 1 and not distance_given
+    if skip_9x16:
+        for suffix in OVERRIDE_SUFFIXES.values():
+            for param in ("sceneFaceMaxDistance", "sceneFaceOutsideMaxDistance"):
+                if getattr(args, param + suffix) is None:
+                    setattr(args, param + suffix, 1.0)
 
-    default_distance = 0 if only_1x1 else 1.0
+    default_distance = 0 if skip_9x16 else 1.0
     if args.sceneFaceMaxDistance is None:
         args.sceneFaceMaxDistance = default_distance
     if args.sceneFaceOutsideMaxDistance is None:
@@ -196,28 +198,28 @@ def apply_scene_face_defaults(args):
 def build_ratio_configs(args):
     if not hasattr(args, "sceneFaceOutsideMaxDistance"):
         args.sceneFaceOutsideMaxDistance = 1.2
-    if not hasattr(args, "sceneFaceOutsideMaxDistance1x1"):
-        args.sceneFaceOutsideMaxDistance1x1 = None
 
-    args.ratio_config = SimpleNamespace(
-        panResponse=args.panResponse,
-        panDeadzoneWidth=args.panDeadzoneWidth,
-        premiereMaxPixelError=args.premiereMaxPixelError,
-        premiereEmaAlpha=args.premiereEmaAlpha,
-        minShotDurationSec=args.minShotDurationSec,
-        sceneFaceMaxDistance=args.sceneFaceMaxDistance,
-        sceneFaceOutsideMaxDistance=args.sceneFaceOutsideMaxDistance,
+    params = (
+        "panResponse",
+        "panDeadzoneWidth",
+        "premiereMaxPixelError",
+        "premiereEmaAlpha",
+        "minShotDurationSec",
+        "sceneFaceMaxDistance",
+        "sceneFaceOutsideMaxDistance",
     )
+    args.ratio_config = SimpleNamespace(**{param: getattr(args, param) for param in params})
 
-    args.ratio_config_1x1 = SimpleNamespace(
-        panResponse=args.panResponse1x1 if args.panResponse1x1 is not None else args.panResponse,
-        panDeadzoneWidth=args.panDeadzoneWidth1x1 if args.panDeadzoneWidth1x1 is not None else args.panDeadzoneWidth,
-        premiereMaxPixelError=args.premiereMaxPixelError1x1 if args.premiereMaxPixelError1x1 is not None else args.premiereMaxPixelError,
-        premiereEmaAlpha=args.premiereEmaAlpha1x1 if args.premiereEmaAlpha1x1 is not None else args.premiereEmaAlpha,
-        minShotDurationSec=args.minShotDurationSec1x1 if args.minShotDurationSec1x1 is not None else args.minShotDurationSec,
-        sceneFaceMaxDistance=args.sceneFaceMaxDistance1x1 if args.sceneFaceMaxDistance1x1 is not None else args.sceneFaceMaxDistance,
-        sceneFaceOutsideMaxDistance=args.sceneFaceOutsideMaxDistance1x1 if args.sceneFaceOutsideMaxDistance1x1 is not None else args.sceneFaceOutsideMaxDistance,
-    )
+    # Overrides apply only when several ratios run together.
+    args.ratio_overrides = {}
+    if len(ratio_names(args.ratio)) > 1:
+        for name, suffix in OVERRIDE_SUFFIXES.items():
+            config = copy.copy(args.ratio_config)
+            for param in params:
+                value = getattr(args, param + suffix, None)
+                if value is not None:
+                    setattr(config, param, value)
+            args.ratio_overrides[RATIOS[name]] = config
 
 def open_writer(key, args, writers):
     if key in writers:

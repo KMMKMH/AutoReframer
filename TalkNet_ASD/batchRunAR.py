@@ -5,6 +5,8 @@ import time
 import subprocess
 import argparse
 
+from TalkNet_ASD.utils.ratios import DEFAULT_RATIO, ratio_argument
+
 INPUT_DIR = "inputs"
 OUTPUT_DIR = "outputs"
 BATCH_COOLDOWN_SECONDS = 30
@@ -140,6 +142,20 @@ def _build_model_command(video_arg, batch_id, args):
         cmd.extend(["--sceneFaceMaxDistance1x1", str(args.sceneFaceMaxDistance1x1)])
     if args.sceneFaceOutsideMaxDistance1x1 is not None:
         cmd.extend(["--sceneFaceOutsideMaxDistance1x1", str(args.sceneFaceOutsideMaxDistance1x1)])
+    if args.premiereMaxPixelError4x5 is not None:
+        cmd.extend(["--premiereMaxPixelError4x5", str(args.premiereMaxPixelError4x5)])
+    if args.premiereEmaAlpha4x5 is not None:
+        cmd.extend(["--premiereEmaAlpha4x5", str(args.premiereEmaAlpha4x5)])
+    if args.panResponse4x5 is not None:
+        cmd.extend(["--panResponse4x5", str(args.panResponse4x5)])
+    if args.panDeadzoneWidth4x5 is not None:
+        cmd.extend(["--panDeadzoneWidth4x5", str(args.panDeadzoneWidth4x5)])
+    if args.minShotDurationSec4x5 is not None:
+        cmd.extend(["--minShotDurationSec4x5", str(args.minShotDurationSec4x5)])
+    if args.sceneFaceMaxDistance4x5 is not None:
+        cmd.extend(["--sceneFaceMaxDistance4x5", str(args.sceneFaceMaxDistance4x5)])
+    if args.sceneFaceOutsideMaxDistance4x5 is not None:
+        cmd.extend(["--sceneFaceOutsideMaxDistance4x5", str(args.sceneFaceOutsideMaxDistance4x5)])
 
     return cmd
 
@@ -239,9 +255,9 @@ def main():
     )
     parser.add_argument(
         "--ratio",
-        choices=["9:16", "1:1", "both"],
-        default="both",
-        help="Aspect ratio of the output video. Choose 9:16, 1:1, or both"
+        type=ratio_argument,
+        default=DEFAULT_RATIO,
+        help="Aspect ratio of the output video: 9:16, 1:1 or 4:5. Use a comma-separated list for several"
     )
     parser.add_argument(
         "--fps",
@@ -397,7 +413,7 @@ def main():
         "--sceneFaces",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Try to fit all faces in the crop, or the most nearby faces when all faces do not fit. Default: on for 1:1, off for 9:16"
+        help="Try to fit all faces in the crop, or the most nearby faces when all faces do not fit. Default: on for 1:1 and 4:5, off for 9:16"
     )
     parser.add_argument(
         "--sceneFaceMaxDistance",
@@ -422,6 +438,48 @@ def main():
         type=float,
         default=None,
         help="Maximum center spread for outside 1:1 scene faces that spoke in the scene, as a crop width ratio"
+    )
+    parser.add_argument(
+        "--premiereMaxPixelError4x5",
+        type=int,
+        default=None,
+        help="4:5 override for max pixel deviation for Premiere keyframes"
+    )
+    parser.add_argument(
+        "--premiereEmaAlpha4x5",
+        type=float,
+        default=None,
+        help="4:5 override for EMA alpha for smoothing Premiere keyframes"
+    )
+    parser.add_argument(
+        "--panResponse4x5",
+        type=float,
+        default=None,
+        help="4:5 override for camera responsiveness"
+    )
+    parser.add_argument(
+        "--panDeadzoneWidth4x5",
+        type=float,
+        default=None,
+        help="4:5 override for horizontal dead-zone width"
+    )
+    parser.add_argument(
+        "--minShotDurationSec4x5",
+        type=float,
+        default=None,
+        help="4:5 override for minimum allowed shot length"
+    )
+    parser.add_argument(
+        "--sceneFaceMaxDistance4x5",
+        type=float,
+        default=None,
+        help="Maximum face-group spread to try fitting in the 4:5 crop, as a crop width ratio"
+    )
+    parser.add_argument(
+        "--sceneFaceOutsideMaxDistance4x5",
+        type=float,
+        default=None,
+        help="Maximum center spread for outside 4:5 scene faces that spoke in the scene, as a crop width ratio"
     )
 
     parser.add_argument(
