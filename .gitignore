@@ -2,7 +2,6 @@ venv/
 __pycache__/
 *.pyc
 .env
-assets/
 .vscode/
 ffmpeg/
 inputs/
@@ -11,3 +10,5 @@ models/
 build/
 dist/
 dist_backup/
+installer/Output/
+graphify-out/
