@@ -63,7 +63,7 @@ DEFAULT_PARAMS = {
     "premiereEmaAlpha": 0.08,
     "blurCheck": False,
     "debug": False,
-    "ratio": "both",
+    "ratio": "all",
     "sceneFaces9x16": False,
     "sceneFaces1x1": True,
     "sceneFaces4x5": True,

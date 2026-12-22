@@ -256,7 +256,7 @@ def main():
     parser.add_argument(
         "--ratio",
         type=ratio_argument,
-        default="both",
+        default="all",
         help="Aspect ratio of the output video: 9:16, 1:1 or 4:5. Use a comma-separated list for several, both for 9:16 and 1:1, or all"
     )
     parser.add_argument(

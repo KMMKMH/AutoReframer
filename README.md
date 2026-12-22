@@ -165,7 +165,7 @@ python -m TalkNet_ASD.talkNetAR --help
 - `--durationSec` - Duration to process in seconds (default: 0 = entire video)
 - `--fps` - Frames per second for processing (default: 25)
 - `--minShotDurationSec` - Minimum shot length in seconds; shorter shots are ignored/merged (default: 1.5)
-- `--ratio` - Output aspect ratio: `9:16`, `1:1` or `4:5`. For several, pass a comma-separated list such as `9:16,4:5`, `both` for 9:16 and 1:1, or `all` (default: `both`)
+- `--ratio` - Output aspect ratio: `9:16`, `1:1` or `4:5`. For several, pass a comma-separated list such as `9:16,4:5`, `both` for 9:16 and 1:1, or `all` (default: `all`)
 
 #### Face Detection & Tracking
 - `--faceDetDownscale` - Downscale factor before detection, 0.6 = faster but less accurate (default: 0.6)
@@ -235,7 +235,7 @@ Used when more than one ratio is processed. If not set, the 4:5 ratio output wil
 - Resource controls: `--numWorkers`, `--resourceMode`, `--minFreeRamGb`, `--useGpuFaceDetection` / `--no-useGpuFaceDetection`, `--torchGpuMemoryFraction`
 - Features: `--sceneFaces` / `--no-sceneFaces`, `--sceneFaceMaxDistance`, `--sceneFaceOutsideMaxDistance`, `--blurCheck`, `--debug`
 
-CLI batch defaults are mostly pass-through defaults to `talkNetAR`; current explicit batch defaults are `--inputDir inputs`, `--outputDir outputs`, `--ratio both`, `--numWorkers 6`, `--resourceMode balanced`, `--minFreeRamGb 2.0`, and GPU face detection enabled.
+CLI batch defaults are mostly pass-through defaults to `talkNetAR`; current explicit batch defaults are `--inputDir inputs`, `--outputDir outputs`, `--ratio all`, `--numWorkers 6`, `--resourceMode balanced`, `--minFreeRamGb 2.0`, and GPU face detection enabled.
 
 ## Example Usage
 
@@ -286,7 +286,7 @@ The app stores its settings in `%USERPROFILE%\TalkNetUI\params.json` and exposes
 - Reframing: pan deadzone width 0.125, pan response 0.95, face crop scale 0.4, Premiere max pixel error 20, Premiere EMA alpha 0.08
 - Face detection/tracking: face detection downscale 0.6, minimum face size 1 px, minimum average face size ratio 0.65, face embedding similarity threshold 0.35, minimum track frames 3, maximum missed detection 5.0 sec
 - Resource controls: workers 6, resource mode `balanced`, minimum free RAM 2.0 GB, GPU face detection enabled, PyTorch GPU memory fraction 0.85
-- Output ratios: default is `both`; 4:5 is available but off by default; 9:16 scene faces off by default, 1:1 and 4:5 scene faces on by default; all scene face distances default to 1.0
+- Output ratios: 9:16, 1:1 and 4:5 are all on by default; 9:16 scene faces off by default, 1:1 and 4:5 scene faces on by default; all scene face distances default to 1.0
 - 1:1 overrides: pan deadzone override enabled at 0.15 by default; pan response, Premiere max pixel error, Premiere EMA alpha, and minimum shot duration overrides are available but disabled by default
 - 4:5 overrides: same options and defaults as the 1:1 overrides
 - Diagnostics: blur check disabled, debug disabled
