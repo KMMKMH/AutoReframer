@@ -2,18 +2,17 @@ import argparse
 
 RATIOS = {"9:16": (9, 16), "1:1": (1, 1), "4:5": (4, 5)}
 
+# A ratio setting is a comma-separated list of names from RATIOS. All of them are on by default.
+DEFAULT_RATIO = ",".join(RATIOS)
+
 # 9:16 uses the regular settings. The other ratios can override them when several ratios run together.
 OVERRIDE_SUFFIXES = {"1:1": "1x1", "4:5": "4x5"}
 
 
 def ratio_names(value):
-    """List the ratios in a ratio setting: one name, a comma-separated list, "both" (9:16 and 1:1) or "all"."""
+    """List the ratios in a ratio setting such as "9:16,4:5"."""
     if not value:
         return []
-    if value == "both":
-        return ["9:16", "1:1"]
-    if value == "all":
-        return list(RATIOS)
 
     names = [name.strip() for name in value.split(",")]
     unknown = [name for name in names if name not in RATIOS]
@@ -24,10 +23,16 @@ def ratio_names(value):
 
 def ratio_setting(names):
     """The reverse of ratio_names. Returns None when no ratio is selected."""
-    names = [name for name in RATIOS if name in names]
-    if names == ["9:16", "1:1"]:
-        return "both"
-    return ",".join(names) or None
+    return ",".join(name for name in RATIOS if name in names) or None
+
+
+def saved_ratio_names(value):
+    """List the ratios in a saved setting. Anything that is not a valid list falls back to the default."""
+    try:
+        names = ratio_names(value)
+    except (ValueError, AttributeError):
+        names = []
+    return names or ratio_names(DEFAULT_RATIO)
 
 
 def ratio_argument(value):

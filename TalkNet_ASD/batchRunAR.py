@@ -5,7 +5,7 @@ import time
 import subprocess
 import argparse
 
-from TalkNet_ASD.utils.ratios import ratio_argument
+from TalkNet_ASD.utils.ratios import DEFAULT_RATIO, ratio_argument
 
 INPUT_DIR = "inputs"
 OUTPUT_DIR = "outputs"
@@ -256,8 +256,8 @@ def main():
     parser.add_argument(
         "--ratio",
         type=ratio_argument,
-        default="all",
-        help="Aspect ratio of the output video: 9:16, 1:1 or 4:5. Use a comma-separated list for several, both for 9:16 and 1:1, or all"
+        default=DEFAULT_RATIO,
+        help="Aspect ratio of the output video: 9:16, 1:1 or 4:5. Use a comma-separated list for several"
     )
     parser.add_argument(
         "--fps",

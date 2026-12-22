@@ -4,7 +4,7 @@ from shutil import rmtree
 
 from TalkNet_ASD.utils.helpers import BackgroundSceneDetect, fit_scenes_to_frames, apply_resource_settings, apply_scene_face_defaults, auto_reframer_infrence, build_debug_log_path, build_ratio_configs, cleanup_run_resources, clear_frame_cache, crop_videos, decisions_inference, evaluate_network, get_video_w_h, inference_video, install_signal_handlers, open_writer, run_ffmpeg_command, scene_detect, tee_output_to_log, track_shot, wait_for_memory_headroom
 from TalkNet_ASD.utils.premiere import get_premiere_xml_settings, probe_media, write_xml
-from TalkNet_ASD.utils.ratios import RATIOS, describe_overrides, ratio_argument, ratio_names
+from TalkNet_ASD.utils.ratios import DEFAULT_RATIO, RATIOS, describe_overrides, ratio_argument, ratio_names
 
 _active_run_writers = None
 
@@ -21,8 +21,8 @@ parser = argparse.ArgumentParser(description = "TalkNet Auto Reframer")
 parser.add_argument(
     "--ratio",
     type=ratio_argument,
-    default="all",
-    help="Aspect ratio of the output video: 9:16, 1:1 or 4:5. Use a comma-separated list for several, both for 9:16 and 1:1, or all."
+    default=DEFAULT_RATIO,
+    help="Aspect ratio of the output video: 9:16, 1:1 or 4:5. Use a comma-separated list for several."
 )
 
 parser.add_argument(

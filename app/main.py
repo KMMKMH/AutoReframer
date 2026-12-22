@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from TalkNet_ASD.utils.helpers import cleanup_run_resources, get_resource_path, terminate_process_tree
-from TalkNet_ASD.utils.ratios import ratio_names, ratio_setting
+from TalkNet_ASD.utils.ratios import DEFAULT_RATIO, ratio_names, ratio_setting, saved_ratio_names
 
 CONFIG_PATH = os.path.join(
     os.path.expanduser("~"),
@@ -63,7 +63,7 @@ DEFAULT_PARAMS = {
     "premiereEmaAlpha": 0.08,
     "blurCheck": False,
     "debug": False,
-    "ratio": "all",
+    "ratio": DEFAULT_RATIO,
     "sceneFaces9x16": False,
     "sceneFaces1x1": True,
     "sceneFaces4x5": True,
@@ -1318,7 +1318,7 @@ class MainWindow(QMainWindow):
 
         self.blurCheck.setChecked(data.get("blurCheck", DEFAULT_PARAMS["blurCheck"]))
         self.debug.setChecked(data.get("debug", DEFAULT_PARAMS["debug"]))
-        ratios = ratio_names(data.get("ratio", DEFAULT_PARAMS["ratio"]))
+        ratios = saved_ratio_names(data.get("ratio"))
 
         self.ratio_9_16.setChecked("9:16" in ratios)
         self.ratio_1_1.setChecked("1:1" in ratios)
